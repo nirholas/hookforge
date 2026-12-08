@@ -47,5 +47,8 @@ forge build --root contracts
 node packages/registry/scripts/build.mjs
 ```
 
+Without `forge build` output the generator leaves the committed registry untouched (so `npm run build` on a fresh
+clone type-checks the published data), and it refuses to write a registry that is missing any hook.
+
 `chains.json` is parsed out of `contracts/src/libraries/Chains.sol`, so the registry and the contracts cannot disagree
 about which `PoolManager` lives on which chain.

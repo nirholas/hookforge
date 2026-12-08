@@ -234,16 +234,36 @@ function main() {
     .map((f) => f.replace(".sol", ""))
     .sort();
 
+  // Build every hook in memory first. Nothing is written until we know the result is the whole catalogue, because a
+  // registry generated from missing artifacts is not "less complete", it is wrong: it would silently drop hooks.
+  const built = [];
+  const missing = [];
+  for (const contractName of contracts) {
+    const hook = buildHook(contractName, chains, deployments);
+    if (hook) built.push(hook);
+    else missing.push(contractName);
+  }
+
+  if (built.length === 0) {
+    console.warn(
+      "no forge build artifacts in contracts/out: keeping the committed registry as it is. " +
+        "Run `forge build --root contracts` (npm run contracts:build) and then `npm run generate -w @hookforge/registry` to regenerate it.",
+    );
+    return;
+  }
+  if (missing.length > 0) {
+    console.error(
+      `refusing to write a partial registry: no build artifact for ${missing.join(", ")}. ` +
+        "Run `forge build --root contracts` so every hook compiles, then generate again.",
+    );
+    process.exitCode = 1;
+    return;
+  }
+
   mkdirSync(join(OUT, "hooks"), {recursive: true});
 
   const index = [];
-  for (const contractName of contracts) {
-    const hook = buildHook(contractName, chains, deployments);
-    if (!hook) {
-      console.warn(`skipping ${contractName}: no build artifact, run \`forge build\` first`);
-      continue;
-    }
-
+  for (const hook of built) {
     writeFileSync(join(OUT, "hooks", `${hook.slug}.json`), `${JSON.stringify(hook, null, 2)}\n`);
     index.push({
       slug: hook.slug,
