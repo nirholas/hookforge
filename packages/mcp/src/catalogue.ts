@@ -83,6 +83,29 @@ export function permissionsFromAddress(address: string): Record<string, boolean>
   return permissions;
 }
 
+/** Filler words that appear in nearly every summary and so say nothing about what a hook does. */
+const STOPWORDS = new Set([
+  "the", "and", "for", "with", "from", "that", "this", "into", "how", "can", "not", "are", "was", "has", "have",
+  "its", "any", "all", "but", "who", "why", "what", "when", "where", "which", "while", "will", "would", "should",
+  "our", "your", "their", "than", "then", "them", "they", "you", "does", "make",
+]);
+
+/**
+ * Reduces a query word to a stem by dropping a common English ending, so "snipers" finds a hook tagged "anti-snipe".
+ * The stem is matched as a substring of the catalogue text, which is why a trailing "e"
+ * is dropped too ("snipe" and "sniping" share "snip"). Stems never shrink below four characters.
+ */
+function stemOf(word: string): string {
+  let stem = word;
+  for (const ending of ["ers", "ing", "ies", "er", "ed", "es", "s"]) {
+    if (stem.endsWith(ending) && stem.length - ending.length >= 4) {
+      stem = stem.slice(0, -ending.length);
+      break;
+    }
+  }
+  return stem.length > 3 && stem.endsWith("e") ? stem.slice(0, -1) : stem;
+}
+
 /**
  * Ranks catalogue entries against a free-text problem statement.
  *
@@ -91,29 +114,41 @@ export function permissionsFromAddress(address: string): Record<string, boolean>
  * that recall is not the constraint.
  */
 export function searchHooks(query: string, limit = 5): {entry: CatalogueEntry; score: number; matched: string[]}[] {
-  const terms = query
+  const words = query
     .toLowerCase()
     .split(/[^a-z0-9]+/)
-    .filter((term) => term.length > 2);
-  if (terms.length === 0) return [];
+    .filter((word) => word.length > 2 && !STOPWORDS.has(word));
+  if (words.length === 0) return [];
+  const terms = words.map((word) => ({word, stem: stemOf(word)}));
 
-  const scored = registry.hooks.map((entry) => {
-    const haystack = {
-      name: entry.name.toLowerCase(),
-      tags: entry.tags.join(" ").toLowerCase(),
-      family: entry.family.toLowerCase(),
-      summary: entry.summary.toLowerCase(),
-    };
+  const haystacks = registry.hooks.map((entry) => ({
+    entry,
+    name: entry.name.toLowerCase(),
+    tags: entry.tags.join(" ").toLowerCase(),
+    family: entry.family.toLowerCase(),
+    summary: entry.summary.toLowerCase(),
+  }));
 
+  // A term that appears in most of the catalogue ("launch") tells an agent little about which hook it needs; one
+  // that appears in a handful ("snipe") tells it a lot. Weight each term by the square of its rarity across the catalogue, so the rarest term decides the ranking.
+  const weights = new Map(
+    terms.map(({stem}) => {
+      const holders = haystacks.filter((h) => `${h.name} ${h.tags} ${h.family} ${h.summary}`.includes(stem)).length;
+      return [stem, holders === 0 ? 0 : Math.log(1 + haystacks.length / holders) ** 2];
+    }),
+  );
+
+  const scored = haystacks.map((haystack) => {
     let score = 0;
     const matched: string[] = [];
-    for (const term of terms) {
-      if (haystack.tags.includes(term)) (score += 5), matched.push(`tag:${term}`);
-      if (haystack.name.includes(term)) (score += 4), matched.push(`name:${term}`);
-      if (haystack.family.includes(term)) (score += 2), matched.push(`family:${term}`);
-      if (haystack.summary.includes(term)) (score += 1), matched.push(`summary:${term}`);
+    for (const {word, stem} of terms) {
+      const weight = weights.get(stem) ?? 0;
+      if (haystack.tags.includes(stem)) (score += 5 * weight), matched.push(`tag:${word}`);
+      if (haystack.name.includes(stem)) (score += 4 * weight), matched.push(`name:${word}`);
+      if (haystack.family.includes(stem)) (score += 2 * weight), matched.push(`family:${word}`);
+      if (haystack.summary.includes(stem)) (score += 1 * weight), matched.push(`summary:${word}`);
     }
-    return {entry, score, matched};
+    return {entry: haystack.entry, score: Math.round(score * 10) / 10, matched};
   });
 
   return scored

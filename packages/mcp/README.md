@@ -47,5 +47,7 @@ that HookForge did not publish that hook; it is not a safety judgement, and the 
 ## Ranking
 
 `search_hooks` uses a transparent keyword score (tag matches weigh most, then name, family, summary) and returns the
-matched terms alongside each result. An embedding index would score better on recall, but an agent recommending a
+matched terms alongside each result. Filler words are ignored, common endings are stripped so "snipers" finds
+"anti-snipe", and each term is weighted by how rare it is across the catalogue, so the term that names the problem
+ranks above one that every launch hook shares. An embedding index would score better on recall, but an agent recommending a
 financial mechanism should be able to show its work, and the catalogue is small enough that it does not need one.

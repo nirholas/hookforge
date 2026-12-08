@@ -45,6 +45,12 @@ test("search finds a hook from a problem stated in plain language", async () => 
   assert.ok(result.matches[0].matched.length > 0, "a match must say why it matched");
 });
 
+test("search ignores filler words that appear in every summary", async () => {
+  const result = await call("search_hooks", {query: "the and for with"});
+  assert.deepEqual(result.matches, []);
+  assert.ok(result.hint.length > 0);
+});
+
 test("search explains itself when nothing matches", async () => {
   const result = await call("search_hooks", {query: "zzzzq wwwwx"});
   assert.deepEqual(result.matches, []);
