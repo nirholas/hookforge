@@ -8,6 +8,10 @@ import {PoolId} from "@uniswap/v4-core/src/types/PoolId.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {StateLibrary} from "@uniswap/v4-core/src/libraries/StateLibrary.sol";
+import {TickMath} from "@uniswap/v4-core/src/libraries/TickMath.sol";
+import {SwapParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {PoolSwapTest} from "@uniswap/v4-core/src/test/PoolSwapTest.sol";
 
 import {StreamDCAHook} from "src/hooks/StreamDCAHook.sol";
 import {ForgeTest} from "./utils/ForgeTest.sol";
@@ -265,6 +269,142 @@ contract StreamDCAHookTest is ForgeTest {
         assertApproxEqAbs(a.acquired, b.acquired, 1, "and receive the same, to within a wei of rounding");
     }
 
+    /// @dev A batch larger than the pool can absorb fills partially. The streams' budgets must be
+    ///      charged at least what the hook actually paid the pool, or the hook ends up holding less
+    ///      than it owes and the last stream to close cannot be refunded in full.
+    function test_aPartialFillNeverChargesTheStreamsLessThanTheHookPaid() public {
+        address carol = address(0xCA201);
+        deal(address(token0), carol, 1000e18);
+        vm.prank(carol);
+        token0.approve(address(hook), type(uint256).max);
+
+        // Odd targets so the pro-rata split of a partial fill does not divide evenly. Together they
+        // ask for ~150e18 of token0, more than the liquidity in range can take.
+        vm.prank(alice);
+        hook.open(poolKey, true, 200e18, 50e18 + 1, PERIOD, PERIODS);
+        vm.prank(bob);
+        hook.open(poolKey, true, 200e18, 50e18 + 2, PERIOD, PERIODS);
+        vm.prank(carol);
+        hook.open(poolKey, true, 200e18, 50e18 + 7, PERIOD, PERIODS);
+
+        uint256 hookBefore = token0.balanceOf(address(hook));
+        vm.warp(block.timestamp + PERIOD);
+        hook.poke(poolKey);
+
+        uint256 charged;
+        uint256 owed;
+        for (uint256 i = 0; i < 3; i++) {
+            StreamDCAHook.Stream memory st = _stream(i);
+            charged += 200e18 - st.remaining;
+            owed += st.remaining;
+        }
+        uint256 paid = hookBefore - token0.balanceOf(address(hook));
+        assertLt(paid, 150e18, "sanity: the batch only partially filled");
+        assertGe(charged, paid, "streams were charged less than the hook paid the pool");
+        assertGe(token0.balanceOf(address(hook)), owed, "hook holds less than the budgets it owes");
+
+        // Every stream can still close and take its full refund.
+        address[3] memory owners = [alice, bob, carol];
+        for (uint256 i = 0; i < 3; i++) {
+            vm.prank(owners[i]);
+            hook.close(poolKey, i);
+        }
+    }
+
+    /// @dev A batch that drains the liquidity in range leaves the price pinned at the swap limit. A stream
+    ///      due in that direction must then wait for the price to come back, not revert the hook's swap:
+    ///      settlement runs inside every swap's beforeSwap, so a revert there would freeze the whole pool,
+    ///      including the trade that would move the price back.
+    function test_aPoolPinnedAtItsPriceLimitStillTrades() public {
+        vm.prank(alice);
+        hook.open(poolKey, true, 200e18, 150e18, PERIOD, PERIODS);
+        vm.warp(block.timestamp + PERIOD);
+        hook.poke(poolKey);
+        (uint160 pinned,,,) = StateLibrary.getSlot0(manager, poolId);
+        assertEq(pinned, TickMath.MIN_SQRT_PRICE + 1, "sanity: the batch drained the range");
+
+        // A fresh stream owns nothing yet, so it is due a buy the pinned pool cannot fill.
+        _open(bob, true);
+        vm.warp(block.timestamp + PERIOD);
+
+        hook.poke(poolKey);
+        assertEq(_stream(1).periodsDone, 0, "a stream that could not trade is still owed its period");
+
+        // Anyone can still trade the price back into range, and the waiting stream then settles.
+        swap(poolKey, false, -1e18, ZERO_BYTES);
+        (uint160 recovered,,,) = StateLibrary.getSlot0(manager, poolId);
+        assertGt(recovered, pinned, "the pinned pool still accepted a trade");
+        hook.poke(poolKey);
+        assertEq(_stream(1).periodsDone, 1, "and the stream settles once the price leaves the limit");
+        assertGt(_stream(1).acquired, 0, "with a real fill");
+    }
+
+    /// @dev Due streams settle inside a trader's swap, before it. A batch big enough to drain the liquidity in range
+    ///      used to push the price all the way to the swap limit, so the trader's own swap in the same direction then
+    ///      reverted with PriceLimitAlreadyExceeded: a revert the trader did nothing to cause and could not explain.
+    function test_settlementNeverRevertsATradersSwapInTheSameDirection() public {
+        vm.prank(alice);
+        hook.open(poolKey, true, 200e18, 150e18, PERIOD, PERIODS);
+        vm.warp(block.timestamp + PERIOD);
+
+        swap(poolKey, true, -1e18, ZERO_BYTES);
+
+        assertGt(_stream(0).acquired, 0, "the stream still filled inside the trader's swap");
+    }
+
+    /// @dev The trader's own price limit is the line settlement must stop short of. A batch capped by it fills what
+    ///      the price room allows, leaves the trader a price it can still trade from, and stays due so the next swap
+    ///      or poke carries on with the rest.
+    function test_settlementStopsShortOfTheTradersPriceLimit() public {
+        vm.prank(alice);
+        hook.open(poolKey, true, 200e18, 150e18, PERIOD, PERIODS);
+        vm.warp(block.timestamp + PERIOD);
+
+        uint160 limit = TickMath.getSqrtPriceAtTick(-6000);
+        swapRouter.swap(
+            poolKey,
+            SwapParams({zeroForOne: true, amountSpecified: -1e18, sqrtPriceLimitX96: limit}),
+            PoolSwapTest.TestSettings({takeClaims: false, settleUsingBurn: false}),
+            ZERO_BYTES
+        );
+
+        StreamDCAHook.Stream memory capped = _stream(0);
+        assertGt(capped.acquired, 0, "the stream filled up to the trader's limit");
+        assertEq(capped.periodsDone, 0, "a batch cut short by a trader's limit stays due");
+        (uint160 afterTrade,,,) = StateLibrary.getSlot0(manager, poolId);
+        assertGe(afterTrade, limit, "nothing traded past the trader's own limit");
+
+        hook.poke(poolKey);
+        StreamDCAHook.Stream memory caughtUp = _stream(0);
+        assertGt(caughtUp.acquired, capped.acquired, "the next poke carried on with the rest");
+        assertEq(caughtUp.periodsDone, 1, "and settled the period");
+    }
+
+    /// @dev Opening a stream is permissionless, so a stranger can open one so small that its batch swap
+    ///      takes the input and rounds the output to zero. The hook must still pay for that swap: leaving
+    ///      it unsettled reverts the unlock, and since settlement runs inside every swap's beforeSwap, a
+    ///      1-wei stream would otherwise freeze the pool until its owner chose to close it.
+    function test_aDustStreamCannotFreezeThePool() public {
+        address stranger = address(0xD057);
+        deal(address(token0), stranger, 1e6);
+        vm.startPrank(stranger);
+        token0.approve(address(hook), type(uint256).max);
+        hook.open(poolKey, true, 1e6, 1, PERIOD, PERIODS);
+        vm.stopPrank();
+        _open(alice, false);
+        vm.warp(block.timestamp + PERIOD);
+
+        // An ordinary trade still goes through, and settles both streams inside it.
+        swap(poolKey, true, -1e15, ZERO_BYTES);
+        assertEq(_stream(0).periodsDone, 1, "the dust stream's period settled");
+        assertGt(_stream(1).acquired, 0, "and the stream beside it filled normally");
+
+        // The dust swap was paid for out of the dust stream's own budget, so every budget is still held.
+        assertLt(_stream(0).remaining, 1e6, "the dust stream paid for its swap");
+        assertGe(token0.balanceOf(address(hook)), _stream(0).remaining, "hook holds what it owes");
+        hook.poke(poolKey);
+    }
+
     function test_streamsInOppositeDirectionsBothSettle() public {
         _open(alice, true);
         _open(bob, false);
@@ -314,6 +454,45 @@ contract StreamDCAHookTest is ForgeTest {
         for (uint256 i = 0; i < many; i++) {
             assertGt(_stream(i).periodsDone, 0, "every stream was reached within two passes");
         }
+    }
+
+    /// @dev Streams that are not due still cost a read each time a swap scans them, and nothing stops a stranger
+    /// opening thousands of them. A swap's gas must therefore not grow with the number of streams on the pool.
+    function test_aSwapDoesNotScanEveryStreamOnThePool() public {
+        uint256 cap = hook.MAX_SCAN();
+        _openIdle(cap);
+        uint256 gasAtCap = _swapGas();
+
+        _openIdle(cap * 8);
+        uint256 gasWithMany = _swapGas();
+
+        assertLt(gasWithMany, gasAtCap + gasAtCap / 4, "swap gas grew with the number of streams on the pool");
+    }
+
+    /// @dev A bounded scan must still reach every stream eventually, so a due stream past the cap is not starved.
+    function test_aDueStreamBeyondTheScanCapIsStillReached() public {
+        _openIdle(hook.MAX_SCAN() * 3);
+        uint256 due = _open(alice, true);
+        vm.warp(block.timestamp + PERIOD);
+
+        for (uint256 i = 0; i < 6 && _stream(due).periodsDone == 0; i++) {
+            hook.poke(poolKey);
+        }
+        assertGt(_stream(due).periodsDone, 0, "the cursor walked far enough to reach it");
+    }
+
+    function _openIdle(uint256 n) private {
+        vm.startPrank(alice);
+        for (uint256 i = 0; i < n; i++) {
+            hook.open(poolKey, true, 1e15, 1e14, 365 days, 1);
+        }
+        vm.stopPrank();
+    }
+
+    function _swapGas() private returns (uint256 used) {
+        uint256 start = gasleft();
+        swap(poolKey, false, -1e15, ZERO_BYTES);
+        used = start - gasleft();
     }
 
     // --- invariants ---------------------------------------------------------

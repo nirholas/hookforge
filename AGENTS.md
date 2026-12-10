@@ -33,7 +33,7 @@ Node must be `^22.20.0 || >=24.5.0`. The `@hookforge/*` packages are not on npm;
 | Task | Command |
 |---|---|
 | contract build | `forge build --root contracts` |
-| contract tests (624 tests, about 50 s) | `forge test --root contracts` |
+| contract tests (639 tests, about 50 s) | `forge test --root contracts` |
 | one hook's tests | `forge test --root contracts --match-path 'test/<Name>Hook.t.sol'` |
 | lint contracts | `forge lint --root contracts` |
 | rebuild manifests | `npm run build:registry` |

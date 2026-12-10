@@ -23,17 +23,13 @@ import {ForgeHook} from "../base/ForgeHook.sol";
  * @title StreamDCAHook
  * @notice A standing order that buys more when the price falls, settled inside other people's swaps.
  *
- * @dev Every on-chain recurring buy built so far spends a fixed amount per period. That is dollar-cost averaging, and
- * it is popular because it is easy to explain rather than because it is good: it spends the same money whether the
- * asset just halved or just doubled, which is to say it treats the two identically and buys the most units in exactly
- * the periods that matter least.
+ * @dev Dollar-cost averaging spends a fixed amount per period. It is easy to explain, but it spends the same money
+ * whether the asset just halved or just doubled.
  *
- * The strategy that fixes this is older than crypto. Value averaging, described by Michael Edleson in 1988, commits
- * to growing the *position* by a fixed amount each period rather than spending a fixed amount. If the price fell, the
+ * Value averaging commits to growing the *position* by a fixed amount each period rather than spending a fixed amount. If the price fell, the
  * position is behind its target and the period buys more; if it rose, the position is ahead and the period buys less
- * or nothing. It beats dollar-cost averaging on essentially every historical series, and it has not been built
- * on-chain because it needs a price at every period and a recomputation per participant, which is exactly the shape
- * of thing a keeper bot is bad at and a hook is good at.
+ * or nothing. It needs a price at every period and a recomputation per participant, which is awkward for a keeper
+ * bot and natural for a hook that already runs inside every swap.
  *
  * A stream here names a budget, a period, and how much value the position should gain each period. Nothing runs on a
  * schedule: due streams are settled inside the next swap anybody makes on the pool, in one batched trade per
@@ -46,8 +42,8 @@ import {ForgeHook} from "../base/ForgeHook.sol";
  *
  * @custom:slug stream-dca
  * @custom:family Order types
- * @custom:prior-art TWAMM, both the original paper and the v4 hooks implementing it, splits a large order over time at a constant rate. Mean Finance and the DCA protocols run keeper bots on fixed-size periodic buys. Sablier and Superfluid stream tokens without trading them. Value averaging itself is a 1988 equity strategy with no on-chain implementation. Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.
- * @custom:limitation The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, so a pool with more due streams than the cap catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.
+ * @custom:prior-art TWAMM, both the original paper and the v4 hooks implementing it, splits a large order over time at a constant rate. Mean Finance and the DCA protocols run keeper bots on fixed-size periodic buys. Sablier and Superfluid stream tokens without trading them.  Making the per-period amount a function of how far the position is from its target value, priced by the pool and settled in batches inside unrelated swaps, is the contribution here.
+ * @custom:limitation The pool's own price is the reference, so a pool shallow enough to move cheaply is a pool where streams can be made to buy at the wrong size; this belongs on deep pools. Streams settle when somebody swaps, so a pool with no flow leaves them late until anybody calls `poke`, and a late period is executed at the price it is finally seen at rather than the price it was due at. Work per swap is capped, both the streams settled and the streams looked at, so a pool with more due streams than the cap, or a long list of idle ones, catches up over several swaps rather than all at once. A stream can also finish under budget, since a position that keeps running ahead of target never spends the rest.
  * @custom:chains base,arbitrum,unichain,robinhood,ethereum,optimism,polygon,bnb
  */
 contract StreamDCAHook is ForgeHook, IUnlockCallback {
@@ -65,6 +61,15 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
      * function of how many strangers opened a stream, which is a denial of service dressed as a feature.
      */
     uint256 public constant MAX_PER_SWAP = 8;
+
+    /**
+     * @notice The most streams one swap will look at, due or not.
+     * @dev Bounding only the streams settled is not enough. Anyone can open streams that are not due for a long
+     * time, and the scan still reads each of them, so without this bound the gas of every swap on the pool would
+     * grow with the number of streams a stranger chose to open. The cursor carries the scan on from where it
+     * stopped, so every stream is still reached, just over more than one swap when the list is long.
+     */
+    uint256 public constant MAX_SCAN = 32;
 
     /// @notice A standing value-averaging order.
     struct Stream {
@@ -299,8 +304,11 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
      * Every stream in a batch is priced before any of them trades, so two streams due in the same block get the same
      * price rather than one paying for the other's impact. The proceeds are then split by what each put in, which is
      * the only division that has that property.
+     *
+     * `limit0` and `limit1` are how far the currency0-selling and currency1-selling batches may move the price. A
+     * keeper's poke passes the whole range; a swap passes a bound that keeps the swapper's own trade possible.
      */
-    function _settle(PoolKey memory key) private {
+    function _settle(PoolKey memory key, uint160 limit0, uint160 limit1) private {
         if (_settling) return;
 
         PoolId id = key.toId();
@@ -310,8 +318,8 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
         (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(id);
         Batch memory batch = _collect(id, count, sqrtPriceX96);
 
-        if (batch.total0 > 0) _execute(key, id, true, batch.total0, batch.zero, batch.zeroLen);
-        if (batch.total1 > 0) _execute(key, id, false, batch.total1, batch.one, batch.oneLen);
+        if (batch.total0 > 0) _execute(key, id, true, limit0, batch.total0, batch.zero, batch.zeroLen);
+        if (batch.total1 > 0) _execute(key, id, false, limit1, batch.total1, batch.one, batch.oneLen);
     }
 
     /**
@@ -327,7 +335,7 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
 
         uint256 at = _cursor[id];
         uint256 scanned;
-        while (scanned < count && batch.zeroLen + batch.oneLen < MAX_PER_SWAP) {
+        while (scanned < count && scanned < MAX_SCAN && batch.zeroLen + batch.oneLen < MAX_PER_SWAP) {
             uint256 index = at % count;
             at++;
             scanned++;
@@ -356,28 +364,57 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
         _cursor[id] = at;
     }
 
-    /// @dev Trades one direction's batch and splits the proceeds by what each stream put in.
-    function _execute(PoolKey memory key, PoolId id, bool zeroForOne, uint256 total, Due[] memory due, uint256 len)
-        private
-    {
-        (uint256 spent, uint256 received) = _swapAndSettle(key, zeroForOne, total);
+    /**
+     * @dev Trades one direction's batch and splits the proceeds by what each stream put in.
+     *
+     * A batch cut short by a limit tighter than the whole range was stopped to keep somebody else's swap possible,
+     * not because the pool ran dry, so its streams are charged for what filled and stay due: the next swap or poke
+     * values them again and buys the rest. A batch that ran out of the whole range settles its periods as before.
+     */
+    function _execute(
+        PoolKey memory key,
+        PoolId id,
+        bool zeroForOne,
+        uint160 limit,
+        uint256 total,
+        Due[] memory due,
+        uint256 len
+    ) private {
+        (uint256 spent, uint256 received) = _swapAndSettle(key, zeroForOne, limit, total);
         if (spent == 0) return;
 
+        bool fullRange = limit == (zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1);
+        _distribute(id, due, len, total, spent, received, spent < total && !fullRange);
+    }
+
+    /// @dev Charges each stream in a traded batch its share and credits its share of the proceeds.
+    function _distribute(
+        PoolId id,
+        Due[] memory due,
+        uint256 len,
+        uint256 total,
+        uint256 spent,
+        uint256 received,
+        bool stayDue
+    ) private {
         uint256 distributed;
         for (uint256 i = 0; i < len; i++) {
             Due memory d = due[i];
             Stream storage s = streamOf[id][d.index];
 
             // A partial fill is shared in the same proportion as a full one, so nobody is filled ahead of anybody.
-            uint256 share = FullMath.mulDiv(d.spend, spent, total);
+            // The charge rounds up: the hook has already paid `spent` to the pool, and rounding down would
+            // leave the streams' budgets claiming a few wei the hook no longer holds. Since spent <= total,
+            // the rounded-up share never exceeds what the stream put in.
+            uint256 share = FullMath.mulDivRoundingUp(d.spend, spent, total);
             uint256 out = i == len - 1 ? received - distributed : FullMath.mulDiv(d.spend, received, total);
             distributed += out;
 
             s.remaining -= share.toUint128();
             s.acquired += out.toUint128();
-            s.periodsDone = d.elapsed;
+            if (!stayDue) s.periodsDone = d.elapsed;
 
-            emit Executed(id, d.index, share, out, d.elapsed);
+            emit Executed(id, d.index, share, out, s.periodsDone);
         }
     }
 
@@ -387,12 +424,18 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
      * The reentrancy flag is what stops this recursing: the swap re-enters this hook's own `beforeSwap`, and without
      * the flag that would try to settle the same streams again inside their own settlement.
      */
-    function _swapAndSettle(PoolKey memory key, bool zeroForOne, uint256 amount)
+    function _swapAndSettle(PoolKey memory key, bool zeroForOne, uint160 limit, uint256 amount)
         private
         returns (uint256 spent, uint256 received)
     {
         Currency spend = zeroForOne ? key.currency0 : key.currency1;
         Currency acquire = zeroForOne ? key.currency1 : key.currency0;
+
+        // A price already at the limit cannot move further this way, and the PoolManager reverts a swap that asks it
+        // to. Settlement runs inside every swap's beforeSwap, so that revert would freeze the pool, including the
+        // trade that would bring the price back. The batch waits instead: nothing is charged and its periods stay due.
+        (uint160 sqrtPriceX96,,,) = poolManager.getSlot0(key.toId());
+        if (zeroForOne ? sqrtPriceX96 <= limit : sqrtPriceX96 >= limit) return (0, 0);
 
         _settling = true;
         BalanceDelta delta = poolManager.swap(
@@ -400,7 +443,7 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
             SwapParams({
                 zeroForOne: zeroForOne,
                 amountSpecified: -amount.toInt256(),
-                sqrtPriceLimitX96: zeroForOne ? TickMath.MIN_SQRT_PRICE + 1 : TickMath.MAX_SQRT_PRICE - 1
+                sqrtPriceLimitX96: limit
             }),
             ""
         );
@@ -408,15 +451,19 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
 
         int128 spendDelta = zeroForOne ? delta.amount0() : delta.amount1();
         int128 acquireDelta = zeroForOne ? delta.amount1() : delta.amount0();
-        if (spendDelta >= 0 || acquireDelta <= 0) return (0, 0);
 
-        spent = int256(-spendDelta).toUint256();
-        received = int256(acquireDelta).toUint256();
-
-        poolManager.sync(spend);
-        IERC20(Currency.unwrap(spend)).safeTransfer(address(poolManager), spent);
-        poolManager.settle();
-        poolManager.mint(address(this), acquire.toId(), received);
+        // Each side is settled on its own. A dust batch can take its input and round its output to zero, and that
+        // input is still owed: skipping it would leave the unlock unsettled and revert every swap on the pool.
+        if (spendDelta < 0) {
+            spent = int256(-spendDelta).toUint256();
+            poolManager.sync(spend);
+            IERC20(Currency.unwrap(spend)).safeTransfer(address(poolManager), spent);
+            poolManager.settle();
+        }
+        if (acquireDelta > 0) {
+            received = int256(acquireDelta).toUint256();
+            poolManager.mint(address(this), acquire.toId(), received);
+        }
     }
 
     /**
@@ -429,7 +476,8 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
 
         if (abi.decode(data[:32], (Op)) == Op.Poke) {
             (, PoolKey memory key) = abi.decode(data, (Op, PoolKey));
-            _settle(key);
+            // Nobody else is trading, so each direction may use the whole price range.
+            _settle(key, TickMath.MIN_SQRT_PRICE + 1, TickMath.MAX_SQRT_PRICE - 1);
             return "";
         }
 
@@ -444,14 +492,37 @@ contract StreamDCAHook is ForgeHook, IUnlockCallback {
      *
      * Before rather than after, because a stream that trades first is a stream priced by the pool as the swapper
      * found it, and one that trades afterwards is priced by whatever the swapper just did to it.
+     *
+     * The swapper did not ask for any of this, so it must never be what makes their swap fail. A batch in the
+     * swapper's direction is therefore bounded one unit of price short of the swapper's own limit: the PoolManager
+     * refuses a swap whose limit the price has already reached, and a batch allowed the whole range would drain the
+     * liquidity in reach and leave the price exactly there. A batch in the other direction moves the price away from
+     * the swapper's limit, so it keeps the whole range.
      */
-    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata, bytes calldata)
+    function _beforeSwap(address, PoolKey calldata key, SwapParams calldata params, bytes calldata)
         internal
         override
         returns (bytes4, BeforeSwapDelta, uint24)
     {
-        _settle(key);
+        if (params.zeroForOne) _settle(key, _shortOf(true, params.sqrtPriceLimitX96), TickMath.MAX_SQRT_PRICE - 1);
+        else _settle(key, TickMath.MIN_SQRT_PRICE + 1, _shortOf(false, params.sqrtPriceLimitX96));
         return (this.beforeSwap.selector, BeforeSwapDeltaLibrary.ZERO_DELTA, 0);
+    }
+
+    /**
+     * @dev The furthest a batch in the swapper's direction may move the price: one unit short of the swapper's limit,
+     * clamped into the range the PoolManager accepts. A limit the PoolManager would refuse anyway is clamped rather
+     * than trusted, so the swapper sees the PoolManager's own error and not one raised inside this hook.
+     */
+    function _shortOf(bool zeroForOne, uint160 limit) private pure returns (uint160) {
+        if (zeroForOne) {
+            if (limit < TickMath.MIN_SQRT_PRICE + 1) return TickMath.MIN_SQRT_PRICE + 1;
+            if (limit >= TickMath.MAX_SQRT_PRICE - 1) return TickMath.MAX_SQRT_PRICE - 1;
+            return limit + 1;
+        }
+        if (limit > TickMath.MAX_SQRT_PRICE - 1) return TickMath.MAX_SQRT_PRICE - 1;
+        if (limit <= TickMath.MIN_SQRT_PRICE + 1) return TickMath.MIN_SQRT_PRICE + 1;
+        return limit - 1;
     }
 
     function getHookPermissions() public pure override returns (Hooks.Permissions memory) {

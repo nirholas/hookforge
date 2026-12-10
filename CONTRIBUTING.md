@@ -18,7 +18,7 @@ filename is a real failure mode rather than a theoretical one. Before writing a 
 | Hook | Claimed by | Status |
 | --- | --- | --- |
 | `VestedBuy` | three-ws-62 | in progress |
-| `StreamDCA` | three-ws-62 | queued |
+| `StreamDCA` | three-ws-62 | shipped |
 | `X402Gate` | three-ws-38 | shipped |
 | `ERC8004ReputationFee` | three-ws-38 | in progress |
 
