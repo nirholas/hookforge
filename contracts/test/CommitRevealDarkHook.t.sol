@@ -233,6 +233,25 @@ contract CommitRevealDarkHookTest is ForgeTest {
         hook.sweepExpired(poolKey, c);
     }
 
+    /**
+     * @dev A commitment must only be swept against the pool it was made for. Sweeping it through a pool whose
+     * time to live has already passed (an unconfigured key has a ttl of zero) would forfeit a live bond, and
+     * `distributeForfeited` would then pay it to whoever asked.
+     */
+    function test_aLiveCommitmentCannotBeSweptThroughAnotherPool() public {
+        bytes32 c = _hashFor(SIZE, SALT);
+        vm.prank(alice);
+        hook.commit{value: BOND}(poolKey, c);
+
+        PoolKey memory other = PoolKey(currency0, currency1, 500, 10, IHooks(address(hook)));
+        vm.roll(block.number + 1);
+        vm.expectRevert(CommitRevealDarkHook.WrongPool.selector);
+        hook.sweepExpired(other, c);
+
+        (address owner,,) = hook.commitmentOf(c);
+        assertEq(owner, alice, "alice's live commitment must still stand");
+    }
+
     function test_forfeitedBondsCanBeDistributed() public {
         bytes32 c = _hashFor(SIZE, SALT);
         vm.prank(alice);

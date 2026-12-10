@@ -72,6 +72,9 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
     /// @notice Standing commitments, by their hash.
     mapping(bytes32 => Commitment) public commitmentOf;
 
+    /// @notice The pool each standing commitment was made for. Sweeping is only allowed through that pool.
+    mapping(bytes32 => PoolId) public poolOfCommitment;
+
     /// @notice Bonds forfeited to each pool by commitments that expired unused.
     mapping(PoolId => uint256) public forfeited;
 
@@ -95,6 +98,9 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
 
     /// @dev The commitment has expired and its bond is forfeited.
     error Expired(uint256 expiredAt);
+
+    /// @dev The commitment was made for a different pool than the one named.
+    error WrongPool();
 
     /// @dev The commitment has not expired, so its bond cannot be swept.
     error NotExpiredYet(uint256 expiresAt);
@@ -152,6 +158,7 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
 
         commitmentOf[commitment] =
             Commitment({owner: msg.sender, madeAt: uint64(block.number), bond: uint128(msg.value)});
+        poolOfCommitment[commitment] = id;
 
         emit Committed(id, commitment, msg.sender, block.number + cfg.delayBlocks);
     }
@@ -165,11 +172,13 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
         PoolId id = key.toId();
         Commitment memory standing = commitmentOf[commitment];
         if (standing.owner == address(0)) revert NotCommitted(commitment);
+        if (PoolId.unwrap(poolOfCommitment[commitment]) != PoolId.unwrap(id)) revert WrongPool();
 
         uint256 expiresAt = uint256(standing.madeAt) + configOf[id].ttlBlocks;
         if (block.number <= expiresAt) revert NotExpiredYet(expiresAt);
 
         delete commitmentOf[commitment];
+        poolOfCommitment[commitment] = PoolId.wrap(bytes32(0));
         forfeited[id] += standing.bond;
         emit Forfeited(id, commitment, standing.bond);
     }
@@ -219,6 +228,7 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
         if (block.number > expiresAt) revert Expired(expiresAt);
 
         delete commitmentOf[commitment];
+        poolOfCommitment[commitment] = PoolId.wrap(bytes32(0));
         emit Revealed(id, commitment, standing.owner);
 
         if (standing.bond > 0) {

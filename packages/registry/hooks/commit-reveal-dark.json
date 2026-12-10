@@ -123,6 +123,10 @@
     {
       "signature": "WrongBond(uint256)",
       "notice": "The bond sent does not match what the pool requires."
+    },
+    {
+      "signature": "WrongPool()",
+      "notice": "The commitment was made for a different pool than the one named."
     }
   ],
   "deployments": [],
@@ -1351,6 +1355,25 @@
     },
     {
       "type": "function",
+      "name": "poolOfCommitment",
+      "inputs": [
+        {
+          "name": "",
+          "type": "bytes32",
+          "internalType": "bytes32"
+        }
+      ],
+      "outputs": [
+        {
+          "name": "",
+          "type": "bytes32",
+          "internalType": "PoolId"
+        }
+      ],
+      "stateMutability": "view"
+    },
+    {
+      "type": "function",
       "name": "specURI",
       "inputs": [],
       "outputs": [
@@ -1606,6 +1629,11 @@
           "internalType": "uint256"
         }
       ]
+    },
+    {
+      "type": "error",
+      "name": "WrongPool",
+      "inputs": []
     }
   ]
 }
