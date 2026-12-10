@@ -127,7 +127,7 @@ ${(hook.configure.fields ?? []).map((f) => `        ${f.name}: /* ${f.type} */ 0
 
 **${hook.summary}**
 
-A production Uniswap v4 hook. ${hook.properties?.dynamicFee ? "It prices every swap by overriding the pool's LP fee, so the value it captures is paid to in-range liquidity and never to the hook." : "It holds no funds and takes no fee for itself."} No owner, no pause switch, no upgrade path.
+A Uniswap v4 hook, unaudited. ${hook.properties?.dynamicFee ? "It prices every swap by overriding the pool's LP fee, so the value it captures is paid to in-range liquidity and never to the hook." : "Whether it takes a fee or holds funds is stated in the contract's NatSpec and shown by its tests, so read both before you add liquidity to a pool that uses it."}
 
 - **Site:** ${siteUrl}
 - **Catalogue:** ${catalogueUrl}

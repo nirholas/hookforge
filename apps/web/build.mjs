@@ -186,8 +186,8 @@ const llms = `# HookForge
 
 > ${SITE.description}
 
-${hooks.length} hooks are shipped: contract, tests, deploy script, manifest and documentation, Apache-2.0 licensed, no admin
-keys. Source: ${SITE.repo}
+${hooks.length} hooks are shipped: contract, tests, deploy script, manifest and documentation, Apache-2.0 licensed, unaudited.
+Source: ${SITE.repo}
 
 Every hook also describes itself on-chain through IHookMetadata (hookName, hookVersion, specURI, hookTags), so a hook
 address can be identified in one eth_call with no registry in the loop.
@@ -200,7 +200,7 @@ ${hooks.map((hook) => `- [${hook.name}](${SITE.url}/hooks/${hook.slug}/): ${hook
 
 - [Start here](${SITE.url}/docs/): what a v4 hook is, how to run and use these.
 - [TypeScript SDK](${SITE.url}/docs/sdk/): catalogue, address book, pool keys, permission decoding.
-- [MCP server](${SITE.url}/docs/mcp/): six tools for agents; npx -y @hookforge/mcp
+- [MCP server](${SITE.url}/docs/mcp/): six tools for agents, built from a clone of the repository
 - [On-chain metadata](${SITE.url}/docs/metadata/): the IHookMetadata interface.
 - [Deploy a hook](${SITE.url}/docs/deploy/): mining a CREATE2 salt so the address encodes the permission flags.
 - [For agents](${SITE.url}/docs/agents/): every machine-readable endpoint.
@@ -284,6 +284,16 @@ write(
 `,
 );
 
+write(
+  ".well-known/security.txt",
+  `Contact: ${SITE.repo}/security/advisories/new
+Expires: ${new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()}
+Preferred-Languages: en
+Canonical: ${SITE.url}/.well-known/security.txt
+Policy: ${SITE.repo}/security/policy
+`,
+);
+
 // Cloudflare Pages: long-lived caching for hashed assets, revalidation for HTML and the JSON endpoints.
 write(
   "_headers",
@@ -311,6 +321,9 @@ write(
 /llms-full.txt
   Content-Type: text/plain; charset=utf-8
   Access-Control-Allow-Origin: *
+
+/.well-known/security.txt
+  Content-Type: text/plain; charset=utf-8
 
 /*
   X-Content-Type-Options: nosniff

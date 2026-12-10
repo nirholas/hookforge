@@ -872,7 +872,7 @@ writeFileSync(
 
 > \${hook.summary}
 
-A production Uniswap v4 hook. Source: \${REPO}. Part of the HookForge catalogue: \${CATALOGUE}
+A Uniswap v4 hook. Source: \${REPO}. Part of the HookForge catalogue: \${CATALOGUE}
 
 ## How it works
 \${hook.description}
@@ -896,6 +896,17 @@ Dynamic fee required: \${hook.properties?.dynamicFee ? "yes" : "no"}
 \`,
 );
 
+mkdirSync(join(DIST, ".well-known"), {recursive: true});
+writeFileSync(
+  join(DIST, ".well-known", "security.txt"),
+  \`Contact: \${REPO}/security/advisories/new
+Expires: \${new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString()}
+Preferred-Languages: en
+Canonical: \${SITE}/.well-known/security.txt
+Policy: \${REPO}/security/policy
+\`,
+);
+
 writeFileSync(
   join(DIST, "_headers"),
   \`/assets/*
@@ -908,6 +919,9 @@ writeFileSync(
 /llms.txt
   Content-Type: text/plain; charset=utf-8
   Access-Control-Allow-Origin: *
+
+/.well-known/security.txt
+  Content-Type: text/plain; charset=utf-8
 
 /*
   X-Content-Type-Options: nosniff
@@ -1071,8 +1085,7 @@ poolManager.initialize(key, startingSqrtPriceX96);`
     ${table(parameterTable(hook))}
 
     <h3>From TypeScript</h3>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build it from a clone of the HookForge repository
 import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 const hook = getHook("${esc(hook.slug)}");
