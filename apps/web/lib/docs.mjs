@@ -41,9 +41,12 @@ export function startHerePage({chains, shippedCount}) {
 </p>
 
 <h2>Install</h2>
-<pre><code>npm install @hookforge/sdk viem      # read hooks and pools from TypeScript
-npm install @hookforge/registry       # just the manifests, no runtime
-claude mcp add hookforge -- npx -y @hookforge/mcp   # the catalogue inside your agent</code></pre>
+<p>The packages are not published to npm yet, so run them from a clone. Node 22.20 or newer.</p>
+<pre><code>git clone https://github.com/nirholas/hookforge &amp;&amp; cd hookforge
+npm install
+npm run build -w @hookforge/registry   # the manifests
+npm run build -w @hookforge/sdk        # TypeScript client
+npm run build -w @hookforge/mcp        # MCP server for coding agents</code></pre>
 
 <p>Or work with the contracts directly:</p>
 <pre><code>git clone --recurse-submodules ${SITE.repo}
@@ -115,7 +118,7 @@ export function sdkDocsPage() {
     h`<code>@hookforge/sdk</code> reads hooks and pools with <a href="https://viem.sh" rel="noopener">viem</a>. Its most useful function works on any v4 pool, not only ours.`,
     h`
 <h2>Install</h2>
-<pre><code>npm install @hookforge/sdk viem</code></pre>
+<p>Not on npm yet: build it from a clone (see <a href="/docs/">Start here</a>) and depend on <code>packages/sdk</code> through the workspace.</p>
 
 <h2>Ask an unknown pool what it is</h2>
 <pre><code>import {createPublicClient, http} from "viem";
@@ -192,11 +195,12 @@ export function mcpDocsPage() {
     h`<code>@hookforge/mcp</code> puts the catalogue inside your coding agent. No API key, no network access, no telemetry: the data ships in the package.`,
     h`
 <h2>Install</h2>
-<pre><code>claude mcp add hookforge -- npx -y @hookforge/mcp</code></pre>
-<p>Any MCP client, via config:</p>
+<p>The package is not on npm yet, so build it from a clone (see <a href="/docs/">Start here</a>) and point your client at the built file:</p>
+<pre><code>claude mcp add hookforge -- node "$PWD/packages/mcp/dist/server.js"</code></pre>
+<p>Any MCP client, via config (use the absolute path to your clone):</p>
 <pre><code>{
   "mcpServers": {
-    "hookforge": { "command": "npx", "args": ["-y", "@hookforge/mcp"] }
+    "hookforge": { "command": "node", "args": ["/absolute/path/to/hookforge/packages/mcp/dist/server.js"] }
   }
 }</code></pre>
 
@@ -217,7 +221,7 @@ export function mcpDocsPage() {
 <p>
   <code>search_hooks</code> scores tag matches highest, then name, family and summary, and returns the matched terms
   next to every result. An embedding index would score better on recall. But an agent recommending a financial
-  mechanism to someone should be able to show its work, and a catalogue of fifty entries does not need vector search
+  mechanism to someone should be able to show its work, and a catalogue of this size does not need vector search
   to find the right one.
 </p>
 

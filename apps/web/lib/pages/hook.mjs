@@ -190,8 +190,7 @@ export function hookPage(hook, {assets, chains}) {
       The SDK ships the catalogue, the address book and the pool-key helpers, so a client never hardcodes an address or
       recomputes a pool id by hand.
     </p>
-    <pre><code>npm i @hookforge/sdk
-
+    <pre><code>// @hookforge/sdk is not on npm yet: build packages/sdk from a clone of the repository.
 import {getHook, hookAddress, poolKeyFor, poolId} from "@hookforge/sdk";
 
 const hook = getHook("${esc(hook.slug)}");

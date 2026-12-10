@@ -10,11 +10,11 @@ export const SITE = {
    * catalogue's permanent home and the URL a given build is deployed to are not always the same thing yet.
    *
    * One caveat worth keeping in view: every deployed hook returns `SPEC_BASE + slug + ".json"` from `specURI()`, and
-   * that string is immutable once the contract is deployed. The contracts point at hookforge.dev, so that domain has
-   * to be the one serving `/schema/hooks/` before any hook ships to a mainnet.
+   * that string is immutable once the contract is deployed. The contracts point at hookforge.pages.dev (`SPEC_BASE` in
+   * ForgeMetadata.sol), so that host has to keep serving `/schema/hooks/` for as long as any hook is deployed.
    */
   url: process.env.SITE_URL ?? "https://hookforge.pages.dev",
-  tagline: "50 production Uniswap v4 hooks that do not exist yet",
+  tagline: "Uniswap v4 hooks nobody had built, each with its tests",
   repo: "https://github.com/nirholas/hookforge",
   description:
     "A catalogue of Uniswap v4 hooks nobody has built: novel AMM mechanisms in audited-shape Solidity, each with its prior art and its limitations stated, a TypeScript SDK, an MCP server for agents, and deployments on Base, Arbitrum, Unichain and Robinhood Chain.",

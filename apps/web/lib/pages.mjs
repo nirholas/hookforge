@@ -62,7 +62,7 @@ function card(entry) {
 function catalogue(entries, tags) {
   return h`
     <div class="filters">
-      <input type="search" data-search placeholder="Search fifty hooks by name, mechanism or problem  (press /)" aria-label="Search hooks">
+      <input type="search" data-search placeholder="Search hooks by name, mechanism or problem  (press /)" aria-label="Search hooks">
       ${tags.map((tag) => h`<button class="chip" type="button" data-tag="${esc(tag)}" aria-pressed="false">${esc(tag)}</button>`).join("")}
       <span class="tag"><span data-count>${entries.length}</span> shown</span>
     </div>

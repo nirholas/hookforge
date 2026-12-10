@@ -137,10 +137,10 @@ export function hookCard(hook) {
     summary: hook.summary,
     accent: FAMILY_COLOR[hook.family] ?? "#ff6a2b",
     permissions: hook.permissions,
-    footer: `hookforge.dev/hooks/${hook.slug}`,
+    footer: `hookforge.pages.dev/hooks/${hook.slug}`,
   });
 }
 
-export function siteCard({eyebrow, title, summary, footer = "hookforge.dev"}) {
+export function siteCard({eyebrow, title, summary, footer = "hookforge.pages.dev"}) {
   return renderCard({eyebrow, title, summary, footer});
 }

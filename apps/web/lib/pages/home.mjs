@@ -132,9 +132,8 @@ export function homePage({hooks, planned, chains, assets, testCount}) {
 <section class="shell">
   <div class="prose">
     <h2>Use one in five minutes</h2>
-    <pre><code>npm i @hookforge/sdk
-
-import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
+    <p>The SDK is not on npm yet. Build it from a clone (<a href="/docs/sdk/">instructions</a>), then:</p>
+    <pre><code>import {getHook, hookAddress, poolKeyFor} from "@hookforge/sdk";
 
 // Which hook solves "my pool is arbitraged after every quiet period"?
 const hook = getHook("arb-tax-decay");
@@ -148,9 +147,10 @@ const key  = poolKeyFor({
     </p>
     <pre><code>{
   "mcpServers": {
-    "hookforge": {"command": "npx", "args": ["-y", "@hookforge/mcp"]}
+    "hookforge": {"command": "node", "args": ["/absolute/path/to/hookforge/packages/mcp/dist/server.js"]}
   }
 }</code></pre>
+    <p>The MCP server is built from the clone too: see <a href="/docs/mcp/">the MCP docs</a>.</p>
   </div>
 </section>`;
 

@@ -6,9 +6,9 @@
  * the problem rather than the name, read a hook's parameters, prior art and limitations, resolve its address on a
  * chain, and decode what any hook address on any chain will actually do.
  *
- * Run it with `npx @hookforge/mcp`, or wire it into a client:
+ * Build it from a clone of the repository, then wire the built file into a client:
  *
- *   { "mcpServers": { "hookforge": { "command": "npx", "args": ["-y", "@hookforge/mcp"] } } }
+ *   { "mcpServers": { "hookforge": { "command": "node", "args": ["/absolute/path/to/hookforge/packages/mcp/dist/server.js"] } } }
  */
 import {McpServer} from "@modelcontextprotocol/sdk/server/mcp.js";
 import {StdioServerTransport} from "@modelcontextprotocol/sdk/server/stdio.js";

@@ -9,9 +9,7 @@ described here as something it is not.
 
 ## Install
 
-```bash
-npm install @hookforge/registry
-```
+Not published to npm yet. The manifests are committed in `hooks/*.json`, and `npm run build -w @hookforge/registry` from a clone of the repository compiles the TypeScript entry point the SDK and MCP server import.
 
 ## Use
 

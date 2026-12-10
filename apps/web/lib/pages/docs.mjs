@@ -160,7 +160,10 @@ export function sdkDoc({assets}) {
 </p>
 
 <h2 id="install">Install</h2>
-<pre><code>npm i @hookforge/sdk</code></pre>
+<p>Not published to npm yet. Build it from a clone of the repository:</p>
+<pre><code>git clone https://github.com/nirholas/hookforge &amp;&amp; cd hookforge
+npm install
+npm run build -w @hookforge/registry -w @hookforge/sdk</code></pre>
 
 <h2 id="catalogue">Query the catalogue</h2>
 <pre><code>import {hooks, getHook, hooksByTag, hooksByFamily} from "@hookforge/sdk";
@@ -232,11 +235,11 @@ export function mcpDoc({assets}) {
 <h2 id="install">Add it to a client</h2>
 <pre><code>{
   "mcpServers": {
-    "hookforge": {"command": "npx", "args": ["-y", "@hookforge/mcp"]}
+    "hookforge": {"command": "node", "args": ["/absolute/path/to/hookforge/packages/mcp/dist/server.js"]}
   }
 }</code></pre>
 <p>For Claude Code, one command:</p>
-<pre><code>claude mcp add hookforge -- npx -y @hookforge/mcp</code></pre>
+<pre><code>claude mcp add hookforge -- node "$PWD/packages/mcp/dist/server.js"</code></pre>
 
 <h2 id="tools">The tools</h2>
 <table class="addresses">
@@ -420,7 +423,7 @@ export function agentsDoc({assets, hooks}) {
 </p>
 
 <h2 id="mcp">MCP</h2>
-<pre><code>claude mcp add hookforge -- npx -y @hookforge/mcp</code></pre>
+<pre><code>claude mcp add hookforge -- node "$PWD/packages/mcp/dist/server.js"</code></pre>
 <p>
   Six tools: <code>search_hooks</code>, <code>list_hooks</code>, <code>get_hook</code>, <code>get_deployment</code>,
   <code>decode_hook_address</code>, <code>list_chains</code>. See <a href="/docs/mcp/">the MCP page</a>.

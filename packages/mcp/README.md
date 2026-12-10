@@ -8,18 +8,27 @@ tells you which callbacks Uniswap will actually invoke, without an RPC and witho
 
 ## Install
 
+The package is not published to npm yet (`npm view @hookforge/mcp` returns 404), so build it from a clone. Node 22.20 or newer.
+
+```bash
+git clone https://github.com/nirholas/hookforge && cd hookforge
+npm install
+npm run build -w @hookforge/registry
+npm run build -w @hookforge/mcp
+```
+
 Claude Code:
 
 ```bash
-claude mcp add hookforge -- npx -y @hookforge/mcp
+claude mcp add hookforge -- node "$PWD/packages/mcp/dist/server.js"
 ```
 
-Any MCP client, via config:
+Any MCP client, via config (use the absolute path to your clone):
 
 ```json
 {
   "mcpServers": {
-    "hookforge": { "command": "npx", "args": ["-y", "@hookforge/mcp"] }
+    "hookforge": { "command": "node", "args": ["/absolute/path/to/hookforge/packages/mcp/dist/server.js"] }
   }
 }
 ```

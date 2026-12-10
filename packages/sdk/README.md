@@ -2,9 +2,16 @@
 
 TypeScript client for HookForge Uniswap v4 hooks. Built on [viem](https://viem.sh).
 
+The package is not published to npm yet, so build it from a clone and use it through the npm workspace (Node 22.20 or newer):
+
 ```bash
-npm install @hookforge/sdk viem
+git clone https://github.com/nirholas/hookforge && cd hookforge
+npm install
+npm run build -w @hookforge/registry
+npm run build -w @hookforge/sdk
 ```
+
+It depends on `viem` (a peer dependency, `^2.21.0`).
 
 ## Ask an unknown pool what it is
 
