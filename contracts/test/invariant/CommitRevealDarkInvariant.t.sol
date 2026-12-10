@@ -27,6 +27,7 @@ contract CommitRevealDarkHandler is Test {
     uint32 public immutable delayBlocks;
     uint32 public immutable ttlBlocks;
     uint128 public immutable bond;
+    address public immutable beneficiary;
 
     enum Status {
         Outstanding,
@@ -48,7 +49,6 @@ contract CommitRevealDarkHandler is Test {
     /// @dev A revealed or swept hash can be committed again; a replay only counts while no fresh commitment backs it.
     mapping(bytes32 => bool) internal live;
     address[] internal traders;
-    address public constant SINK = address(0x51AC);
 
     uint256 public ghostDeposited;
     uint256 public ghostRefunded;
@@ -64,13 +64,14 @@ contract CommitRevealDarkHandler is Test {
     bool public ghostUncommittedAccepted;
     bool public ghostLiveBondSwept;
     bool public ghostRefundWrong;
+    bool public ghostCallerPaid;
 
     constructor(CommitRevealDarkHook _hook, PoolSwapTest _router, PoolKey memory _key) {
         hook = _hook;
         router = _router;
         key = _key;
         id = _key.toId();
-        (delayBlocks, ttlBlocks, bond) = _hook.configOf(id);
+        (delayBlocks, ttlBlocks, bond, beneficiary) = _hook.configOf(id);
         MockERC20(Currency.unwrap(_key.currency0)).approve(address(router), type(uint256).max);
         MockERC20(Currency.unwrap(_key.currency1)).approve(address(router), type(uint256).max);
         for (uint256 i = 0; i < 4; i++) {
@@ -175,10 +176,14 @@ contract CommitRevealDarkHandler is Test {
         }
     }
 
-    function distribute() external {
+    /// @dev Triggered by an arbitrary caller: whoever calls, the pot may only ever reach the configured beneficiary.
+    function distribute(address caller) external {
         uint256 amount = hook.forfeited(id);
-        if (amount == 0) return;
-        hook.distributeForfeited(key, SINK);
+        if (amount == 0 || caller == address(hook)) return;
+        uint256 callerBefore = caller.balance;
+        vm.prank(caller);
+        hook.distributeForfeited(key);
+        if (caller != beneficiary && caller.balance != callerBefore) ghostCallerPaid = true;
         ghostDistributed += amount;
     }
 
@@ -196,6 +201,7 @@ contract CommitRevealDarkHandler is Test {
  *
  *  Bond accounting: the hook's ETH balance is exactly the outstanding bonds plus the forfeited pot, every bond ever
  *  posted is either still held, refunded to its owner in full, or forfeited, and the forfeited pot matches the ledger.
+ *  Forfeited bonds reach only the pool's configured beneficiary, whoever triggers the payout.
  */
 contract CommitRevealDarkInvariantTest is ForgeTest {
     CommitRevealDarkHook internal hook;
@@ -204,6 +210,7 @@ contract CommitRevealDarkInvariantTest is ForgeTest {
     CommitRevealDarkHandler internal handler;
 
     uint160 internal constant FLAGS = uint160(Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG);
+    address internal constant BENEFICIARY = address(0x51AC);
 
     function setUp() public {
         setUpForge();
@@ -213,7 +220,7 @@ contract CommitRevealDarkInvariantTest is ForgeTest {
         );
         poolKey = PoolKey(currency0, currency1, 3000, 60, IHooks(address(hook)));
         poolId = poolKey.toId();
-        hook.configure(poolKey, CommitRevealDarkHook.Config({delayBlocks: 2, ttlBlocks: 20, bond: 0.01 ether}));
+        hook.configure(poolKey, CommitRevealDarkHook.Config({delayBlocks: 2, ttlBlocks: 20, bond: 0.01 ether, beneficiary: BENEFICIARY}));
         manager.initialize(poolKey, SQRT_PRICE_1_1);
         modifyLiquidityRouter.modifyLiquidity(
             poolKey, ModifyLiquidityParams(-12000, 12000, 1e21, bytes32(0)), ZERO_BYTES
@@ -234,6 +241,12 @@ contract CommitRevealDarkInvariantTest is ForgeTest {
             "a bond went missing"
         );
         assertEq(hook.forfeited(poolId), handler.ghostForfeited() - handler.ghostDistributed(), "forfeited pot");
+    }
+
+    /// @dev Distribution is permissionless, so whoever triggers it must never be paid: only the configured beneficiary.
+    function invariant_forfeitedBondsOnlyReachTheBeneficiary() public view {
+        assertEq(BENEFICIARY.balance, handler.ghostDistributed(), "the beneficiary did not receive every distribution");
+        assertFalse(handler.ghostCallerPaid(), "a caller was paid by distributeForfeited");
     }
 
     function invariant_noSwapWithoutAValidCommitment() public view {

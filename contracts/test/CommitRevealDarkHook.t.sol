@@ -25,6 +25,7 @@ contract CommitRevealDarkHookTest is ForgeTest {
     bytes32 internal constant SALT = keccak256("a secret nobody else has");
 
     address internal alice = address(0xA11CE);
+    address internal beneficiary = address(0xBE4EF);
 
     function setUp() public {
         setUpForge();
@@ -38,7 +39,7 @@ contract CommitRevealDarkHookTest is ForgeTest {
         poolId = poolKey.toId();
 
         hook.configure(
-            poolKey, CommitRevealDarkHook.Config({delayBlocks: DELAY, ttlBlocks: TTL, bond: BOND})
+            poolKey, CommitRevealDarkHook.Config({delayBlocks: DELAY, ttlBlocks: TTL, bond: BOND, beneficiary: beneficiary})
         );
         manager.initialize(poolKey, SQRT_PRICE_1_1);
         modifyLiquidityRouter.modifyLiquidity(
@@ -67,14 +68,14 @@ contract CommitRevealDarkHookTest is ForgeTest {
         PoolKey memory other = poolKey;
         other.tickSpacing = 30;
         vm.expectRevert(CommitRevealDarkHook.InvalidDelay.selector);
-        hook.configure(other, CommitRevealDarkHook.Config({delayBlocks: 0, ttlBlocks: TTL, bond: BOND}));
+        hook.configure(other, CommitRevealDarkHook.Config({delayBlocks: 0, ttlBlocks: TTL, bond: BOND, beneficiary: beneficiary}));
     }
 
     function test_configure_rejectsATtlInsideTheDelay() public {
         PoolKey memory other = poolKey;
         other.tickSpacing = 30;
         vm.expectRevert(CommitRevealDarkHook.InvalidTtl.selector);
-        hook.configure(other, CommitRevealDarkHook.Config({delayBlocks: 5, ttlBlocks: 5, bond: BOND}));
+        hook.configure(other, CommitRevealDarkHook.Config({delayBlocks: 5, ttlBlocks: 5, bond: BOND, beneficiary: beneficiary}));
     }
 
     function test_anUnconfiguredPoolCannotBeInitialized() public {
@@ -235,8 +236,8 @@ contract CommitRevealDarkHookTest is ForgeTest {
 
     /**
      * @dev A commitment must only be swept against the pool it was made for. Sweeping it through a pool whose
-     * time to live has already passed (an unconfigured key has a ttl of zero) would forfeit a live bond, and
-     * `distributeForfeited` would then pay it to whoever asked.
+     * time to live has already passed (an unconfigured key has a ttl of zero) would forfeit a live bond that its
+     * owner could still use.
      */
     function test_aLiveCommitmentCannotBeSweptThroughAnotherPool() public {
         bytes32 c = _hashFor(SIZE, SALT);
@@ -252,22 +253,79 @@ contract CommitRevealDarkHookTest is ForgeTest {
         assertEq(owner, alice, "alice's live commitment must still stand");
     }
 
-    function test_forfeitedBondsCanBeDistributed() public {
+    function test_aConfigurationWithoutABeneficiaryIsRefused() public {
+        PoolKey memory other = PoolKey(currency0, currency1, 500, 10, IHooks(address(hook)));
+        vm.expectRevert(CommitRevealDarkHook.InvalidBeneficiary.selector);
+        hook.configure(
+            other, CommitRevealDarkHook.Config({delayBlocks: DELAY, ttlBlocks: TTL, bond: BOND, beneficiary: address(0)})
+        );
+    }
+
+    /// @dev Anyone may trigger the payout, and whoever does, the pot goes to the beneficiary fixed at configuration.
+    function test_forfeitedBondsArePaidToTheConfiguredBeneficiary() public {
+        _forfeitOneBond();
+
+        address stranger = address(0xBAD);
+        vm.expectEmit(true, true, false, true, address(hook));
+        emit CommitRevealDarkHook.ForfeitedDistributed(poolId, beneficiary, BOND);
+        vm.prank(stranger);
+        hook.distributeForfeited(poolKey);
+
+        assertEq(beneficiary.balance, BOND, "the beneficiary should hold the forfeited bond");
+        assertEq(stranger.balance, 0, "the caller should receive nothing");
+        assertEq(hook.forfeited(poolId), 0, "pool balance should be cleared");
+    }
+
+    /**
+     * @dev Regression: `distributeForfeited(key, to)` once let any caller name the recipient, so the first caller took
+     * every forfeited bond. That entry point must no longer exist, and a stranger who tries it must gain nothing.
+     */
+    function test_aStrangerCannotRedirectTheForfeitedPot() public {
+        _forfeitOneBond();
+
+        address stranger = address(0xBAD);
+        vm.prank(stranger);
+        (bool ok,) = address(hook).call(
+            abi.encodeWithSignature(
+                "distributeForfeited((address,address,uint24,int24,address),address)", poolKey, stranger
+            )
+        );
+        assertFalse(ok, "a caller-chosen recipient must not be accepted");
+        assertEq(stranger.balance, 0, "a stranger must not be able to take the forfeited pot");
+        assertEq(hook.forfeited(poolId), BOND, "the pot must stay intact for the beneficiary");
+    }
+
+    /// @dev A beneficiary that refuses the transfer leaves the pot where it is, so a later attempt can still pay it.
+    function test_aRefusedPayoutKeepsThePot() public {
+        PoolKey memory other = PoolKey(currency0, currency1, 500, 10, IHooks(address(hook)));
+        address refuser = address(new RefusesEther());
+        hook.configure(
+            other, CommitRevealDarkHook.Config({delayBlocks: DELAY, ttlBlocks: TTL, bond: BOND, beneficiary: refuser})
+        );
+        manager.initialize(other, SQRT_PRICE_1_1);
+
+        bytes32 c = hook.commitmentHash(other.toId(), true, SIZE, MIN_PRICE_LIMIT, SALT);
+        vm.prank(alice);
+        hook.commit{value: BOND}(other, c);
+        vm.roll(block.number + TTL + 1);
+        hook.sweepExpired(other, c);
+
+        vm.expectRevert("distribution failed");
+        hook.distributeForfeited(other);
+        assertEq(hook.forfeited(other.toId()), BOND, "a refused payout must not lose the pot");
+    }
+
+    function test_distributingNothingReverts() public {
+        vm.expectRevert(CommitRevealDarkHook.NothingToWithdraw.selector);
+        hook.distributeForfeited(poolKey);
+    }
+
+    function _forfeitOneBond() internal {
         bytes32 c = _hashFor(SIZE, SALT);
         vm.prank(alice);
         hook.commit{value: BOND}(poolKey, c);
         vm.roll(block.number + TTL + 1);
         hook.sweepExpired(poolKey, c);
-
-        address recipient = address(0xBEEF);
-        hook.distributeForfeited(poolKey, recipient);
-        assertEq(recipient.balance, BOND, "recipient should hold the forfeited bond");
-        assertEq(hook.forfeited(poolId), 0, "pool balance should be cleared");
-    }
-
-    function test_distributingNothingReverts() public {
-        vm.expectRevert(CommitRevealDarkHook.NothingToWithdraw.selector);
-        hook.distributeForfeited(poolKey, address(0xBEEF));
     }
 
     /// @dev No size in a plausible range can be revealed without the salt that produced its commitment.
@@ -285,3 +343,6 @@ contract CommitRevealDarkHookTest is ForgeTest {
     }
 
 }
+
+/// @dev A beneficiary that cannot receive native currency.
+contract RefusesEther {}

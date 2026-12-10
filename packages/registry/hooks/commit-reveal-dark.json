@@ -6,7 +6,7 @@
   "version": "1.0.0",
   "family": "Order flow and MEV",
   "summary": "Every swap must have been committed to in an earlier block, so nobody can react to an order they can see.",
-  "description": "Sandwiching works because of a timing asymmetry, not because of secrecy. Your order is visible before it executes, and an attacker can construct and place their own transactions after seeing it. Every defence that hides the order attacks the wrong half of that: encrypted mempools, private relays and threshold schemes all try to stop the attacker seeing, which is hard, needs new infrastructure, and fails the moment one relay defects. This attacks the other half. If the pool accepts only swaps that were committed to at least one block earlier, then an attacker who sees your order cannot act on it in the pool, because their own reaction would need a commitment made before they knew there was anything to react to. Seeing the order stops being useful. Nothing has to be hidden, and nothing has to be trusted. A commitment is a hash of the swap's parameters and a salt, so it reveals nothing until it is used. Revealing means simply making the swap: the hook recomputes the hash from what actually arrived and requires it to match a commitment that is old enough, unused and unexpired. A commitment that does not match is not a swap this pool will accept. Commitments carry a bond, and this is the part that makes the scheme cost something to abuse. Without it, a trader would commit to every order they might want at every size, then reveal the one they liked, which is a free option on the pool paid for by nobody. The bond is returned in full when the commitment is used and forfeited to the pool when it expires unused, so keeping options open is exactly as expensive as the options are worth to you. The cost of all this is two transactions and a delay of at least one block, and that is the honest trade. A pool wearing this hook is not for the impatient; it is for flow large enough that being sandwiched costs more than waiting a block.",
+  "description": "Sandwiching works because of a timing asymmetry, not because of secrecy. Your order is visible before it executes, and an attacker can construct and place their own transactions after seeing it. Every defence that hides the order attacks the wrong half of that: encrypted mempools, private relays and threshold schemes all try to stop the attacker seeing, which is hard, needs new infrastructure, and fails the moment one relay defects. This attacks the other half. If the pool accepts only swaps that were committed to at least one block earlier, then an attacker who sees your order cannot act on it in the pool, because their own reaction would need a commitment made before they knew there was anything to react to. Seeing the order stops being useful. Nothing has to be hidden, and nothing has to be trusted. A commitment is a hash of the swap's parameters and a salt, so it reveals nothing until it is used. Revealing means simply making the swap: the hook recomputes the hash from what actually arrived and requires it to match a commitment that is old enough, unused and unexpired. A commitment that does not match is not a swap this pool will accept. Commitments carry a bond, and this is the part that makes the scheme cost something to abuse. Without it, a trader would commit to every order they might want at every size, then reveal the one they liked, which is a free option on the pool paid for by nobody. The bond is returned in full when the commitment is used and forfeited to the pool when it expires unused, so keeping options open is exactly as expensive as the options are worth to you. Forfeited bonds go to a beneficiary fixed in the pool's configuration, before the pool exists, alongside the bond and the delay. Anyone may trigger the payout, but nobody can choose where it goes: the destination is part of the pool's terms, so the liquidity providers who join it know in advance who the abandoned options are paid to. The cost of all this is two transactions and a delay of at least one block, and that is the honest trade. A pool wearing this hook is not for the impatient; it is for flow large enough that being sandwiched costs more than waiting a block.",
   "priorArt": "Commit-reveal is old, and appears on-chain in ENS registration, in sealed-bid auctions and in the sandwich-resistant AMM designs that reorder within a block. Encrypted mempools (Shutter, SUAVE, threshold schemes) attack the same problem by hiding the order. Requiring every swap in a pool to have been committed in an earlier block, so that seeing an order is useless rather than impossible, is the contribution here.",
   "limitation": "Two transactions and a block of delay on every trade, which rules the pool out for anything latency-sensitive and makes it unusable through routers that will not forward the salt. It does not stop an attacker who commits speculatively every block and reveals when they see something worth reacting to: the bond makes that expensive rather than impossible, and a pool that sets the bond too low is not protected, it is inconvenient. Finally, a reveal carries its salt in the clear, so an observer can copy it and execute your trade ahead of you. That is a denial rather than a theft, since the copier pays for the swap and the bond still returns to whoever committed, but a trader who is being griefed this way has no recourse beyond committing again.",
   "tags": [
@@ -55,7 +55,7 @@
     "swapAccess": "none"
   },
   "configure": {
-    "signature": "configure((address,address,uint24,int24,address),(uint32,uint32,uint128))",
+    "signature": "configure((address,address,uint24,int24,address),(uint32,uint32,uint128,address))",
     "fields": [
       {
         "name": "delayBlocks",
@@ -68,6 +68,10 @@
       {
         "name": "bond",
         "type": "uint128"
+      },
+      {
+        "name": "beneficiary",
+        "type": "address"
       }
     ]
   },
@@ -83,6 +87,10 @@
     {
       "signature": "HookNotImplemented()",
       "notice": "The hook function is not implemented."
+    },
+    {
+      "signature": "InvalidBeneficiary()",
+      "notice": "Forfeited bonds need somewhere to go. The zero address would burn them."
     },
     {
       "signature": "InvalidDelay()",
@@ -1067,6 +1075,11 @@
           "name": "bond",
           "type": "uint128",
           "internalType": "uint128"
+        },
+        {
+          "name": "beneficiary",
+          "type": "address",
+          "internalType": "address"
         }
       ],
       "stateMutability": "view"
@@ -1126,6 +1139,11 @@
               "name": "bond",
               "type": "uint128",
               "internalType": "uint128"
+            },
+            {
+              "name": "beneficiary",
+              "type": "address",
+              "internalType": "address"
             }
           ]
         }
@@ -1168,11 +1186,6 @@
               "internalType": "contract IHooks"
             }
           ]
-        },
-        {
-          "name": "to",
-          "type": "address",
-          "internalType": "address"
         }
       ],
       "outputs": [],
@@ -1507,6 +1520,31 @@
     },
     {
       "type": "event",
+      "name": "ForfeitedDistributed",
+      "inputs": [
+        {
+          "name": "id",
+          "type": "bytes32",
+          "indexed": true,
+          "internalType": "PoolId"
+        },
+        {
+          "name": "beneficiary",
+          "type": "address",
+          "indexed": true,
+          "internalType": "address"
+        },
+        {
+          "name": "amount",
+          "type": "uint256",
+          "indexed": false,
+          "internalType": "uint256"
+        }
+      ],
+      "anonymous": false
+    },
+    {
+      "type": "event",
       "name": "Revealed",
       "inputs": [
         {
@@ -1549,6 +1587,11 @@
     {
       "type": "error",
       "name": "HookNotImplemented",
+      "inputs": []
+    },
+    {
+      "type": "error",
+      "name": "InvalidBeneficiary",
       "inputs": []
     },
     {

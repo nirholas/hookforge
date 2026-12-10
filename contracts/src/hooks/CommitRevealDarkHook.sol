@@ -35,6 +35,10 @@ import {PoolConfigurable} from "../base/PoolConfigurable.sol";
  * on the pool paid for by nobody. The bond is returned in full when the commitment is used and forfeited to the pool
  * when it expires unused, so keeping options open is exactly as expensive as the options are worth to you.
  *
+ * Forfeited bonds go to a beneficiary fixed in the pool's configuration, before the pool exists, alongside the bond
+ * and the delay. Anyone may trigger the payout, but nobody can choose where it goes: the destination is part of the
+ * pool's terms, so the liquidity providers who join it know in advance who the abandoned options are paid to.
+ *
  * The cost of all this is two transactions and a delay of at least one block, and that is the honest trade. A pool
  * wearing this hook is not for the impatient; it is for flow large enough that being sandwiched costs more than
  * waiting a block.
@@ -64,6 +68,9 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
         uint32 ttlBlocks;
         /// @notice The bond a commitment must carry.
         uint128 bond;
+        /// @notice Where forfeited bonds are paid. Fixed with the rest of the terms and never changeable, so whoever
+        /// triggers a payout cannot redirect it. Must be able to receive native currency.
+        address beneficiary;
     }
 
     /// @notice Parameters for each configured pool.
@@ -83,6 +90,9 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
 
     /// @dev The time to live must exceed the delay, or a commitment expires before it may be used.
     error InvalidTtl();
+
+    /// @dev Forfeited bonds need somewhere to go. The zero address would burn them.
+    error InvalidBeneficiary();
 
     /// @dev The bond sent does not match what the pool requires.
     error WrongBond(uint256 required);
@@ -117,12 +127,16 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
     /// @notice Emitted when an expired commitment's bond is forfeited to the pool.
     event Forfeited(PoolId indexed id, bytes32 indexed commitment, uint256 bond);
 
+    /// @notice Emitted when a pool's forfeited bonds are paid to its configured beneficiary.
+    event ForfeitedDistributed(PoolId indexed id, address indexed beneficiary, uint256 amount);
+
     constructor(IPoolManager _poolManager) ForgeHook(_poolManager) {}
 
     /// @notice Fix the terms for a pool that does not exist yet. See {PoolConfigurable}.
     function configure(PoolKey calldata key, Config calldata cfg) external {
         if (cfg.delayBlocks == 0) revert InvalidDelay();
         if (cfg.ttlBlocks <= cfg.delayBlocks) revert InvalidTtl();
+        if (cfg.beneficiary == address(0)) revert InvalidBeneficiary();
 
         _requireUninitialized(key);
         PoolId id = PoolId.wrap(keccak256(abi.encode(key)));
@@ -166,7 +180,8 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
     /**
      * @notice Forfeit an expired commitment's bond to the pool.
      * @dev Callable by anyone. The bond does not go to the caller, so there is no incentive to race, only to tidy;
-     * the pool keeps it, which is who the abandoned option was written against.
+     * the pool keeps it, which is who the abandoned option was written against, until {distributeForfeited} pays it
+     * to the pool's beneficiary.
      */
     function sweepExpired(PoolKey calldata key, bytes32 commitment) external {
         PoolId id = key.toId();
@@ -183,14 +198,21 @@ contract CommitRevealDarkHook is ForgeHook, PoolConfigurable {
         emit Forfeited(id, commitment, standing.bond);
     }
 
-    /// @notice Send a pool's forfeited bonds wherever its providers want them. Callable by anyone.
-    function distributeForfeited(PoolKey calldata key, address to) external {
+    /**
+     * @notice Pay a pool's forfeited bonds to the beneficiary fixed in its configuration.
+     * @dev Callable by anyone, and safe to be: the caller chooses nothing but the pool, so triggering a payout can only
+     * ever send the pot where the pool's terms already said it goes. If the beneficiary refuses the transfer the call
+     * reverts and the pot stays intact for a later attempt.
+     */
+    function distributeForfeited(PoolKey calldata key) external {
         PoolId id = key.toId();
         uint256 amount = forfeited[id];
         if (amount == 0) revert NothingToWithdraw();
+        address beneficiary = configOf[id].beneficiary;
         forfeited[id] = 0;
 
-        (bool sent,) = to.call{value: amount}("");
+        emit ForfeitedDistributed(id, beneficiary, amount);
+        (bool sent,) = beneficiary.call{value: amount}("");
         require(sent, "distribution failed");
     }
 

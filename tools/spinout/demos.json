@@ -829,7 +829,7 @@
     "oneForZeroLabel": "Buy currency0",
     "localDeploy": {
       "flags": "Hooks.AFTER_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG",
-      "config": "CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether})",
+      "config": "CommitRevealDarkHook.Config({delayBlocks: 1, ttlBlocks: 200, bond: 0.001 ether, beneficiary: msg.sender})",
       "dynamicFee": false
     }
   },
