@@ -1,12 +1,14 @@
 # hookforge
 
-> 50 production Uniswap v4 hooks: novel AMM mechanisms, Solidity + Foundry, a TypeScript SDK, an MCP server for agents, and a 3D docs site. Base, Arbitrum, Unichain, Robinhood Chain.
+> 39 Uniswap v4 hook contracts (Solidity, Foundry) for mechanisms other hooks do not cover, with a TypeScript SDK, an MCP server for coding agents and a 3D docs site. Unaudited.
 
 hookforge is an open-source repository by nirholas, part of the three.ws ecosystem.
 
 ## Docs
 
 - [README](https://github.com/nirholas/hookforge/blob/HEAD/README.md): install, usage and reference
+- [Quick start](https://github.com/nirholas/hookforge/blob/HEAD/README.md#quick-start)
+- [FAQ](https://github.com/nirholas/hookforge/blob/HEAD/README.md#faq)
 - [Why the hooks are discoverable](https://github.com/nirholas/hookforge/blob/HEAD/README.md#why-the-hooks-are-discoverable)
 - [The catalogue](https://github.com/nirholas/hookforge/blob/HEAD/README.md#the-catalogue)
 - [Repository layout](https://github.com/nirholas/hookforge/blob/HEAD/README.md#repository-layout)

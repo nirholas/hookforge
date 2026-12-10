@@ -1,25 +1,37 @@
 # HookForge
 
-<!-- three.ws:badges -->
-[![GitHub stars](https://img.shields.io/github/stars/nirholas/hookforge?style=flat&logo=github)](https://github.com/nirholas/hookforge/stargazers) [![License](https://img.shields.io/github/license/nirholas/hookforge?style=flat)](https://github.com/nirholas/hookforge/blob/HEAD/LICENSE) [![Last commit](https://img.shields.io/github/last-commit/nirholas/hookforge?style=flat)](https://github.com/nirholas/hookforge/commits) [![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen?style=flat)](https://github.com/nirholas/hookforge/pulls) [![AI agent friendly](https://img.shields.io/badge/AI%20agents-AGENTS.md%20%2B%20llms.txt-6d5dfc?style=flat)](https://github.com/nirholas/hookforge/blob/HEAD/AGENTS.md)
-<!-- /three.ws:badges -->
+# HookForge
 
-
-**50 production Uniswap v4 hooks that do not exist yet.**
+HookForge is a catalogue of 39 Uniswap v4 hook contracts (Solidity, Foundry) for mechanisms that other hook collections do not cover, shipped with a TypeScript SDK, an MCP server so coding agents can query the catalogue, and a documentation site at [hookforge.pages.dev](https://hookforge.pages.dev).
 
 Uniswap v4 turned the AMM into a platform, and most of what has been built on it so far is a re-implementation of
 something that already worked: limit orders, TWAMM, KYC gates, another dynamic fee. HookForge is a catalogue of the
-mechanisms that are *missing*. Every hook here is checked against the ~140 published hooks and hackathon submissions
-before it is written, each one ships with its prior art stated in the source, and each one is a complete contract with
-tests, a deployment script, a TypeScript client and a page in the docs.
+mechanisms that are *missing*. Each hook states its prior art in the source (`@custom:prior-art`) and its known
+limitation (`@custom:limitation`), and each one is a complete contract with a Foundry test suite and a deployment script.
 
-Nothing here is a sketch. There are no mocks, no `TODO`s and no stubs. If a hook is listed as shipped, it compiles,
-its tests pass against a real `PoolManager`, and it can be deployed with one command.
+The hooks are **unaudited**, and none is deployed by this repository: the addresses under `contracts/deployments/` are
+deterministic CREATE2 addresses, not live contracts (see [Deployed addresses](#deployed-addresses)). Read the contract
+and its tests before you depend on one.
 
-- **Chains:** Base, Arbitrum One, Unichain, Robinhood Chain, and any EVM chain with a v4 `PoolManager`.
-- **Built on:** [Uniswap v4-core](https://github.com/Uniswap/v4-core) and OpenZeppelin's audited
+- **Target chains:** Base, Arbitrum One, Unichain, Robinhood Chain, and any EVM chain with a v4 `PoolManager`.
+- **Built on:** [Uniswap v4-core](https://github.com/Uniswap/v4-core) and OpenZeppelin's
   [uniswap-hooks](https://github.com/OpenZeppelin/uniswap-hooks) base contracts.
 - **Licence:** Apache-2.0.
+
+## Quick start
+
+```bash
+git clone --recurse-submodules https://github.com/nirholas/hookforge
+cd hookforge
+forge test --root contracts            # compile and run every hook's tests
+npm install                            # workspaces: registry, sdk, mcp, web
+npm run build -w @hookforge/registry   # compile the manifests the SDK and MCP server read
+npm run build -w @hookforge/mcp
+claude mcp add hookforge -- node "$PWD/packages/mcp/dist/server.js"
+```
+
+The `@hookforge/*` packages are not published to npm, so they are built from a clone. The full contract suite
+(624 tests across 43 suites, including fuzz tests) passed with Foundry 1.10.1 on 2026-12-10.
 
 ## Why the hooks are discoverable
 
@@ -39,12 +51,12 @@ interface IHookMetadata {
 ```
 
 Ask any HookForge address what it is and it will tell you, on-chain, in one `eth_call`, with no registry in the loop.
-The hooks are also submitted to [Uniswap's hooklist](https://github.com/Uniswap/hooklist) and published as an MCP
-server so that coding agents can read the catalogue directly.
+The manifests in `packages/registry` use the same `properties` fields that Uniswap's
+[hooklist](https://github.com/Uniswap/hooklist) records, and `packages/mcp` serves the catalogue to coding agents.
 
 ## The catalogue
 
-Status is honest: **shipped** means the contract, its tests and its documentation are all in this repository.
+**shipped** means the contract and its tests are in this repository. **building** means it is planned and has no code yet. Nine rows are planned and two are folded into other hooks, so 39 of the 50 rows are code.
 
 ### Order flow and MEV
 
@@ -140,32 +152,92 @@ Status is honest: **shipped** means the contract, its tests and its documentatio
 
 ```
 contracts/          Foundry project: hooks, shared bases, libraries, tests, deploy scripts
-  src/hooks/        One file per hook
+  src/hooks/        One file per hook (39)
   src/base/         ForgeHook, ForgeFeeHook, ForgeMetadata, PoolConfigurable
   src/libraries/    Shared math
   test/             One suite per hook, plus fuzz and invariant tests
+  script/           DeployHooks, DeployLocal, DeployLocalFee, DeployDemo
+  deployments/      Deterministic CREATE2 addresses per chain id
 packages/sdk/       TypeScript client: addresses, ABIs, quote helpers
-packages/registry/  Machine-readable hook manifests and the hooklist submissions
-packages/mcp/       MCP server so coding agents can query the catalogue
+packages/registry/  Machine-readable hook manifests (hooks/*.json)
+packages/mcp/       MCP server: search_hooks, list_hooks, get_hook, decode_hook_address, get_deployment, list_chains
 apps/web/           hookforge.pages.dev: 3D catalogue and documentation
-docs/               Long-form documentation, one page per hook
+tools/spinout/      Generator that spins each hook out into its own repository
+plugins/hookforge/  Claude Code plugin with a Uniswap v4 hooks skill
 ```
 
 ## Build and test
 
 ```bash
 git clone --recurse-submodules https://github.com/nirholas/hookforge
-cd hookforge/contracts
-forge build
-forge test
+cd hookforge
+forge build --root contracts
+forge test --root contracts
 ```
 
-Foundry 1.7 or newer, Solidity 0.8.26, EVM version `cancun` (v4 requires transient storage).
+Foundry with Solidity 0.8.26 and EVM version `cancun` (v4 requires transient storage), as pinned in
+`contracts/foundry.toml`. The TypeScript packages need Node `^22.20.0 || >=24.5.0`; `npm test` runs their `node --test`
+suites.
 
 ## Deployed addresses
 
-Deployment addresses are published in [`packages/registry`](packages/registry) and on
-[hookforge.dev](https://hookforge.pages.dev) as each hook ships.
+`contracts/deployments/<chainId>.json` lists, for 10 hooks on each of Base (8453), Arbitrum One (42161), Unichain (130)
+and Robinhood Chain (4663), the deterministic address each hook would have at its mined CREATE2 salt. These are
+computed addresses. The registry records their status as `deterministic`, and a `getCode` call on Base for the
+ArbTaxDecay address returns `0x`, so nothing is live there yet. To deploy a hook you mine a salt whose address low bits
+match the hook's permissions with `HookMiner` and run the deploy script for it.
+
+## FAQ
+
+### What is a Uniswap v4 hook?
+
+A contract whose address encodes, in its low 14 bits, which pool lifecycle callbacks the `PoolManager` calls on it:
+before and after initialize, add liquidity, remove liquidity, swap and donate, plus the return-delta variants. A pool
+opts in by naming the hook in its `PoolKey`. Because the permissions live in the address, a hook has to be deployed at
+a CREATE2 address mined for those bits.
+
+### How many hooks does HookForge contain?
+
+39 contracts in `contracts/src/hooks`, one file each, and 39 manifests in `packages/registry/hooks`. The table above
+lists 50 rows: 39 are code, 9 are marked building, and 2 (`FeeOnTransfer` and `DividendPassthrough`) are folded into
+`RebaseAbsorb`.
+
+### Are the hooks audited or deployed?
+
+No. The hooks are not audited, and this repository deploys none of them. Treat them as reference implementations with
+tests, not as production infrastructure. Report a vulnerability privately through the repository's security advisories
+(see [SECURITY.md](SECURITY.md)).
+
+### How do I test a single hook?
+
+```bash
+forge test --root contracts --match-path 'test/CircuitBreaker*'
+```
+
+Each hook has its own suite under `contracts/test`, run against a real `PoolManager` using v4-core's test deployers.
+
+### How does a hook describe itself on-chain?
+
+Every hook implements `IHookMetadata`: `hookName()`, `hookVersion()`, `specURI()` and `hookTags()`. `specURI()` points
+at a JSON manifest under `https://hookforge.pages.dev/schema/hooks/`, so one `eth_call` tells an indexer or agent what
+the pool does.
+
+### Can an AI agent query the catalogue?
+
+Yes. `packages/mcp` is an MCP server with six tools (`search_hooks`, `list_hooks`, `get_hook`, `decode_hook_address`,
+`get_deployment`, `list_chains`). It is not on npm, so build it from a clone as shown in [Quick start](#quick-start).
+The repository also ships [AGENTS.md](AGENTS.md), [llms.txt](llms.txt) and a Claude Code plugin in `plugins/hookforge`.
+
+### Does a hook take its own fee or hold funds?
+
+It depends on the hook, and the answer is in that hook's source and its `@custom:limitation` note. Dynamic-fee hooks
+change the swap fee. Others skim part of a swap or hold a pot of claims in the hook until providers collect it
+(for example `TenureWeightedFees`), so read the contract before you add liquidity to a pool that
+uses one.
+
+### What licence is it under?
+
+Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).
 
 ## Contributing
 
@@ -173,30 +245,12 @@ Hook ideas are welcome, especially ones this catalogue has missed. Open an issue
 existing hook it is *not*. The prior-art check is the hard part, and it is the part that makes this repository worth
 reading.
 
-## Star History
-
-[![Star History Chart](https://api.star-history.com/svg?repos=nirholas/hookforge&type=Date)](https://www.star-history.com/#nirholas/hookforge&Date)
-
 <!-- three.ws:growth -->
-## Support the project
-
-If hookforge saves you time, **[star it on GitHub](https://github.com/nirholas/hookforge)**. Stars are how other developers and AI agents find the repositories worth trusting, and they cost you one click.
-
-Know someone who would use it? [Post on X](https://twitter.com/intent/tweet?text=hookforge%3A%2050%20production%20Uniswap%20v4%20hooks%3A%20novel%20AMM%20mechanisms%2C%20Solidity%20%2B%20Foundry%2C%20a%20TypeScript%20SDK%2C%20an%20MCP&url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fhookforge) · [Share on Bluesky](https://bsky.app/intent/compose?text=hookforge%3A%2050%20production%20Uniswap%20v4%20hooks%3A%20novel%20AMM%20mechanisms%2C%20Solidity%20%2B%20Foundry%2C%20a%20TypeScript%20SDK%2C%20an%20MCP%20https%3A%2F%2Fgithub.com%2Fnirholas%2Fhookforge) · [Share on LinkedIn](https://www.linkedin.com/sharing/share-offsite/?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fhookforge) · [Submit to Hacker News](https://news.ycombinator.com/submitlink?u=https%3A%2F%2Fgithub.com%2Fnirholas%2Fhookforge&t=hookforge%3A%2050%20production%20Uniswap%20v4%20hooks%3A%20novel%20AMM%20mechanisms%2C%20Solidity%20%2B%20Foundry%2C%20a%20TypeScript%20SDK%2C%20an%20MCP) · [Share on Reddit](https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2Fnirholas%2Fhookforge&title=hookforge%3A%2050%20production%20Uniswap%20v4%20hooks%3A%20novel%20AMM%20mechanisms%2C%20Solidity%20%2B%20Foundry%2C%20a%20TypeScript%20SDK%2C%20an%20MCP)
-
-## Built for AI agents too
-
-Coding agents and LLM tooling can read this repo directly: [AGENTS.md](./AGENTS.md), [llms.txt](./llms.txt), [llms-full.txt](./llms-full.txt). Point an agent at `https://github.com/nirholas/hookforge` and it has the context it needs.
-
 ## More from the same author
 
 - [All repositories by nirholas](https://github.com/nirholas/nirholas#readme): the full catalog, grouped by topic
 - [three.ws](https://three.ws): the platform for 3D AI agents with Solana wallets, a skill marketplace and x402 payments
 - Questions or ideas: [open an issue](https://github.com/nirholas/hookforge/issues) or [start a discussion](https://github.com/nirholas/hookforge/discussions)
-
-## Contributors
-
-[![Contributors](https://contrib.rocks/image?repo=nirholas/hookforge)](https://github.com/nirholas/hookforge/graphs/contributors)
 
 <!-- /three.ws:growth -->
 

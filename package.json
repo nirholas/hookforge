@@ -2,7 +2,7 @@
   "name": "hookforge",
   "private": true,
   "version": "1.0.0",
-  "description": "50 production Uniswap v4 hooks: novel AMM mechanisms, a TypeScript SDK, an MCP server for agents, and a 3D catalogue.",
+  "description": "39 Uniswap v4 hook contracts (Solidity, Foundry) for mechanisms other hooks do not cover, with a TypeScript SDK, an MCP server for coding agents and a 3D docs site. Unaudited.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
