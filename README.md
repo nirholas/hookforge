@@ -31,7 +31,7 @@ claude mcp add hookforge -- node "$PWD/packages/mcp/dist/server.js"
 ```
 
 The `@hookforge/*` packages are not published to npm, so they are built from a clone. The full contract suite
-(639 tests across 47 suites, including fuzz and invariant tests) passed with Foundry 1.10.1 on 2026-12-10.
+(703 tests across 54 suites, including fuzz and invariant tests) passed with Foundry 1.10.1 on 2026-12-11.
 
 ## Why the hooks are discoverable
 

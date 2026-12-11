@@ -7,6 +7,8 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
 import {BaseCustomAccounting} from "uniswap-hooks/base/BaseCustomAccounting.sol";
 
 import {EpochRebalanceHook} from "src/hooks/EpochRebalanceHook.sol";
@@ -166,5 +168,114 @@ contract EpochRebalanceHookTest is ForgeTest {
         uint256 weight = hook.weightAtBps(t0 + t);
         assertLe(weight, 8_000, "never above the highest checkpoint");
         assertGe(weight, 3_000, "never below the lowest");
+    }
+
+    function testFuzz_theInvariantHoldsAtAnyPointOnTheGlide(uint32 offset, uint96 amount, bool zeroForOne) public {
+        vm.warp(t0 + bound(offset, 0, 100 days));
+        uint256 size = bound(amount, 1e12, 30e18);
+        uint256 before = hook.invariant();
+        swap(poolKey, zeroForOne, -int256(size), ZERO_BYTES);
+        assertGe(hook.invariant(), before, "a swap at a fixed weight must never reduce the invariant");
+    }
+
+    function test_theFirstDepositSetsTheOpeningPriceFromTheWeights() public view {
+        // 100 of each into an 80/20 pool is not a 1:1 price. The pool quotes (y / w1) / (x / w0) = 4, so a first
+        // deposit that does not split its value 80/20 opens the pool at a price the market will arbitrage away.
+        assertEq(hook.spotPrice(), 4e18);
+    }
+
+    function test_aSingleCheckpointIsAFixedWeightPool() public {
+        EpochRebalanceHook.Checkpoint[] memory flat = new EpochRebalanceHook.Checkpoint[](1);
+        flat[0] = EpochRebalanceHook.Checkpoint({time: t0, weight0Bps: 6_000});
+        EpochRebalanceHook fixedHook = EpochRebalanceHook(
+            deployHookToNamespace(
+                "src/hooks/EpochRebalanceHook.sol:EpochRebalanceHook",
+                FLAGS,
+                abi.encode(address(manager), flat, FEE_BPS, "Fixed LP", "FIX-LP"),
+                0xDDDD
+            )
+        );
+        assertEq(fixedHook.weightAtBps(0), 6_000);
+        assertEq(fixedHook.weightAtBps(t0 + 1000 days), 6_000);
+    }
+
+    function test_aSchedulePastTheCheckpointLimitIsRefused() public {
+        EpochRebalanceHook.Checkpoint[] memory long = new EpochRebalanceHook.Checkpoint[](9);
+        for (uint256 i = 0; i < 9; i++) {
+            long[i] = EpochRebalanceHook.Checkpoint({time: t0 + uint64(i) * 1 days, weight0Bps: 5_000});
+        }
+        vm.expectRevert(EpochRebalanceHook.InvalidSchedule.selector);
+        deployHookToNamespace(
+            "src/hooks/EpochRebalanceHook.sol:EpochRebalanceHook",
+            FLAGS,
+            abi.encode(address(manager), long, FEE_BPS, "x", "X"),
+            0xEEEE
+        );
+    }
+
+    function test_oneHookServesOnePool() public {
+        PoolKey memory second = PoolKey(currency0, currency1, 0, 120, IHooks(address(hook)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.AlreadyInitialized.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        manager.initialize(second, SQRT_PRICE_1_1);
+    }
+
+    function test_liquidityCanOnlyBeAddedThroughTheHook() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(hook),
+                IHooks.beforeAddLiquidity.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.LiquidityOnlyViaHook.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        modifyLiquidityRouter.modifyLiquidity(
+            poolKey, ModifyLiquidityParams({tickLower: -60, tickUpper: 60, liquidityDelta: 1e18, salt: 0}), ZERO_BYTES
+        );
+    }
+
+    function test_aLaterDepositPaysAtLeastItsProRataShareOfBothReserves() public {
+        // Rounding a deposit down hands the depositor a fraction of a unit per side from everyone already in. Tiny
+        // per deposit, but the direction is wrong, so the amounts taken are rounded up instead.
+        swap(poolKey, true, -3e18, ZERO_BYTES);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalSupply();
+        uint256 before0 = IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 before1 = IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        uint256 sharesBefore = hook.balanceOf(address(this));
+
+        hook.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: 1e12,
+                amount1Desired: 1e12,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp + 1,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+
+        uint256 minted = hook.balanceOf(address(this)) - sharesBefore;
+        uint256 paid0 = before0 - IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 paid1 = before1 - IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        assertGt(minted, 0, "the deposit minted shares");
+        assertGe(paid0 * supply, minted * r0, "paid less currency0 than the shares are worth");
+        assertGe(paid1 * supply, minted * r1, "paid less currency1 than the shares are worth");
+    }
+
+    function test_theFirstDepositMintsSharesToTheCallerAndLocksAThousand() public view {
+        assertEq(hook.balanceOf(address(this)), 100e18 - 1_000, "the depositor holds the rest");
+        assertEq(hook.balanceOf(address(hook)), 1_000, "the minimum is locked in the hook");
+        assertEq(hook.totalSupply(), 100e18);
     }
 }

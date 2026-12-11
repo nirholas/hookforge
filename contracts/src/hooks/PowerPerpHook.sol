@@ -22,8 +22,8 @@ import {WeightedMath} from "../libraries/WeightedMath.sol";
  *
  *   x^w * y^(1-w) = k
  *
- * and the position's value moves with `price^(1-w)`. At `w = 0.5` that is the square root every constant-product pool
- * gives. At `w = 0.8` the pool holds mostly currency0 and the provider keeps most of its move. At `w = 0.2` the pool
+ * and the position's value, measured in currency1, moves with `price^w`. At `w = 0.5` that is the square root every
+ * constant-product pool gives. At `w = 0.8` the pool holds mostly currency0 and the provider keeps most of its move. At `w = 0.2` the pool
  * is mostly currency1 and the provider is nearly flat to currency0. One parameter, and the provider's exposure is
  * something they chose.
  *

@@ -32,12 +32,12 @@ import {ForgeCurveHook} from "../base/ForgeCurveHook.sol";
  * rather than a slow bleed to whoever noticed the calendar.
  *
  * `currency0` is the underlying and `currency1` is the claim on it. The pool's implied rate is published by
- * {impliedRate}, in ray per year, which is the number this market is actually about.
+ * {impliedRate}, annualised and in 18 decimals, which is the number this market is actually about.
  *
  * @custom:slug yield-space
  * @custom:family Curves
  * @custom:prior-art The curve is the Yield protocol's YieldSpace (Niemerg, Robinson, Livnev, 2019), and Notional and Pendle ship relatives of it. All of them are their own AMMs. Bringing it to v4 as a custom curve, so a fixed-rate market is an ordinary pool that every v4 router, indexer and position manager already understands, is the contribution here; the maths is deliberately theirs.
- * @custom:limitation The time term is clamped at one year, so a claim maturing further out than that is priced as if it matured in a year and the pool will quote it wrong until it comes inside the window. The pool also has no idea whether the claim is honoured: it converges to par because the clock says so, and if the issuer defaults the curve keeps confidently quoting par on a worthless asset. That risk belongs to whoever chose the pair.
+ * @custom:limitation The time term is clamped at 364 days, so a claim maturing further out than that is priced as if it matured in 364 days and the pool will quote it wrong until it comes inside the window. The pool also has no idea whether the claim is honoured: it converges to par because the clock says so, and if the issuer defaults the curve keeps confidently quoting par on a worthless asset. That risk belongs to whoever chose the pair.
  * @custom:chains base,arbitrum,unichain,robinhood,ethereum,optimism,polygon,bnb
  */
 contract YieldSpaceHook is ForgeCurveHook {
@@ -46,6 +46,13 @@ contract YieldSpaceHook is ForgeCurveHook {
 
     /// @notice Seconds in the year the rate is quoted against.
     uint256 public constant SECONDS_PER_YEAR = 365 days;
+
+    /// @notice The longest time to maturity the curve prices: a day short of a year, which keeps the exponent above zero.
+    uint256 public constant MAX_TIME = 364 days;
+
+    /// @notice The relative error every power is widened by, in 18 decimals: one part in 10^14. The power function's
+    /// own error is a few parts in 10^17 at the reserves and exponents this curve sees, so this covers it with room.
+    uint256 public constant MAX_POW_RELATIVE_ERROR = 1e4;
 
     /// @notice When the claim matures and the curve becomes constant-sum.
     uint256 public immutable maturity;
@@ -89,13 +96,14 @@ contract YieldSpaceHook is ForgeCurveHook {
 
     /**
      * @notice The curve's exponent right now, in 18 decimals. One at maturity, smaller the further out it is.
-     * @dev Clamped at one year: beyond that the exponent would go to zero and the curve would stop being a market.
-     * A pool for a longer-dated claim simply prices it as one-year paper until it comes inside the window, which is
-     * wrong but bounded, and is stated as a limitation rather than hidden.
+     * @dev The time to maturity is clamped to {MAX_TIME}, one day short of a year: at a full year the exponent would
+     * reach zero, `x^0 + y^0` is constant, and the curve stops being a market (it would quote about 84 units out for
+     * 1 in on a balanced 100/100 pool). A pool for a longer-dated claim therefore prices it as paper 364 days out until
+     * it comes inside the window, which is wrong but bounded, and is stated as a limitation rather than hidden.
      */
     function exponent() public view returns (UD60x18) {
         uint256 remaining = timeToMaturity();
-        if (remaining >= SECONDS_PER_YEAR) return ud(1); // effectively zero, the steepest the curve gets
+        if (remaining > MAX_TIME) remaining = MAX_TIME;
         UD60x18 t = ud((remaining * 1e18) / SECONDS_PER_YEAR);
         return ud(1e18).sub(t);
     }
@@ -134,33 +142,59 @@ contract YieldSpaceHook is ForgeCurveHook {
         return net;
     }
 
-    /// @notice The curve's answer before the fee.
+    /**
+     * @notice The curve's answer before the fee.
+     * @dev Every rounding step is directed against the trader. The power function is an approximation with no stated
+     * error bound, and at real reserves its error is thousands of wei, far more than a dust trade is worth: left to
+     * round either way, a single wei in could buy that error out of the pool and a same-block round trip could pay.
+     * So each power is widened by {MAX_POW_RELATIVE_ERROR} in whichever direction favours the pool: `k` and the
+     * side left after the trade are taken high, the side the trade lands on is taken low. A trade too small to clear
+     * that margin pays out nothing, and every other trade gives up at most a few parts in 10^12 of the reserve it
+     * buys from (the margin is raised to `1/a`), which is not a price.
+     */
     function quoteGross(bool zeroForOne, bool exactInput, uint256 specifiedAmount) public view returns (uint256) {
         (uint256 reserve0, uint256 reserve1) = reserves();
         if (reserve0 == 0 || reserve1 == 0) revert NoLiquidity();
 
         UD60x18 a = exponent();
-        UD60x18 k = ud(reserve0).pow(a).add(ud(reserve1).pow(a));
+        UD60x18 inverse = ud(1e18).div(a);
+        uint256 k = _powUp(reserve0, a) + _powUp(reserve1, a);
         (uint256 reserveIn, uint256 reserveOut) = zeroForOne ? (reserve0, reserve1) : (reserve1, reserve0);
 
         if (exactInput) {
             // The side coming out after the trade: (k - (in + dx)^a)^(1/a).
-            UD60x18 consumed = ud(reserveIn + specifiedAmount).pow(a);
-            if (consumed.unwrap() >= k.unwrap()) revert InsufficientReserves();
-            uint256 remainingOut = k.sub(consumed).pow(ud(1e18).div(a)).unwrap();
+            uint256 consumed = _powDown(reserveIn + specifiedAmount, a);
+            if (consumed >= k) revert InsufficientReserves();
+            uint256 remainingOut = _powUp(k - consumed, inverse);
             if (remainingOut >= reserveOut) return 0;
             return reserveOut - remainingOut;
         }
 
         // The side going in after the trade: (k - (out - dy)^a)^(1/a).
         if (specifiedAmount >= reserveOut) revert InsufficientReserves();
-        UD60x18 left = ud(reserveOut - specifiedAmount).pow(a);
-        if (left.unwrap() >= k.unwrap()) revert InsufficientReserves();
-        uint256 requiredIn = k.sub(left).pow(ud(1e18).div(a)).unwrap();
+        uint256 left = _powDown(reserveOut - specifiedAmount, a);
+        if (left >= k) revert InsufficientReserves();
+        uint256 requiredIn = _powUp(k - left, inverse);
         if (requiredIn <= reserveIn) revert InsufficientReserves();
-        // Rounded up by one wei: every operation above rounds down, and an exact-output quote that rounds down is
-        // one the pool cannot honour.
-        return (requiredIn - reserveIn) + 1;
+        return requiredIn - reserveIn;
+    }
+
+    /// @dev `x^y` widened upwards past the power function's approximation error, plus one wei for the truncation.
+    function _powUp(uint256 x, UD60x18 y) private pure returns (uint256) {
+        uint256 raw = ud(x).pow(y).unwrap();
+        return raw + _mulUp(raw, MAX_POW_RELATIVE_ERROR) + 1;
+    }
+
+    /// @dev `x^y` narrowed downwards past the power function's approximation error, floored at zero.
+    function _powDown(uint256 x, UD60x18 y) private pure returns (uint256) {
+        uint256 raw = ud(x).pow(y).unwrap();
+        uint256 margin = _mulUp(raw, MAX_POW_RELATIVE_ERROR) + 1;
+        return raw > margin ? raw - margin : 0;
+    }
+
+    /// @dev `a * b / 1e18`, rounded up.
+    function _mulUp(uint256 a, uint256 b) private pure returns (uint256) {
+        return (a * b + 1e18 - 1) / 1e18;
     }
 
     /// @notice The fee a swap would pay, in the unspecified currency.

@@ -82,7 +82,14 @@ abstract contract ForgeCurveHook is BaseCustomCurve, ForgeMetadata, ERC20 {
      * @dev Shares to mint for a deposit, and the amounts actually taken.
      *
      * Later deposits are trimmed to the reserve ratio rather than reverting on a mismatch, so a provider who supplies
-     * slightly the wrong proportion gets a smaller position instead of a failed transaction.
+     * slightly the wrong proportion gets a smaller position instead of a failed transaction. The amounts taken are
+     * rounded up, so a deposit never pays less than the shares it receives are worth and rounding cannot move value
+     * from the providers already in to the one joining.
+     *
+     * A curve that can sell one reserve down to zero leaves a pool with shares outstanding and one side empty. A
+     * deposit then joins the side that is left in proportion and takes none of the empty one. Treating it as a first
+     * deposit instead would mint it the geometric mean of what it supplied, a number unrelated to the reserves it is
+     * joining, and dilute every provider already in.
      */
     function _getAmountIn(AddLiquidityParams memory params)
         internal
@@ -93,7 +100,7 @@ abstract contract ForgeCurveHook is BaseCustomCurve, ForgeMetadata, ERC20 {
         (uint256 reserve0, uint256 reserve1) = reserves();
         uint256 supply = totalSupply();
 
-        if (supply == 0 || reserve0 == 0 || reserve1 == 0) {
+        if (supply == 0 || (reserve0 == 0 && reserve1 == 0)) {
             amount0 = params.amount0Desired;
             amount1 = params.amount1Desired;
             uint256 minted = _sqrt(amount0 * amount1);
@@ -103,14 +110,16 @@ abstract contract ForgeCurveHook is BaseCustomCurve, ForgeMetadata, ERC20 {
             return (amount0, amount1, minted - MINIMUM_SHARES);
         }
 
-        // Take whichever side is the binding constraint, and trim the other to match the reserve ratio.
-        uint256 shares0 = (params.amount0Desired * supply) / reserve0;
-        uint256 shares1 = (params.amount1Desired * supply) / reserve1;
+        // Take whichever side is the binding constraint, and trim the other to match the reserve ratio. An empty side
+        // constrains nothing.
+        uint256 shares0 = reserve0 == 0 ? type(uint256).max : (params.amount0Desired * supply) / reserve0;
+        uint256 shares1 = reserve1 == 0 ? type(uint256).max : (params.amount1Desired * supply) / reserve1;
         shares = shares0 < shares1 ? shares0 : shares1;
         if (shares == 0) revert AmountTooSmall();
 
-        amount0 = (shares * reserve0) / supply;
-        amount1 = (shares * reserve1) / supply;
+        // Rounded up. Neither can exceed what was offered: `shares` was rounded down from it.
+        amount0 = (shares * reserve0 + supply - 1) / supply;
+        amount1 = (shares * reserve1 + supply - 1) / supply;
     }
 
     /// @dev Amounts returned for a withdrawal, pro rata across both reserves.

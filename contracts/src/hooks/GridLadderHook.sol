@@ -30,12 +30,13 @@ import {ForgeCurveHook} from "../base/ForgeCurveHook.sol";
  * The spread is the providers' revenue and it never leaves the reserves, so there is no separate fee parameter: a
  * swap that crosses the spread simply hands the pool more than the mid, and the shares are a claim on reserves that
  * grew. Setting `askBaseX96` equal to `bidBaseX96` makes the pool free to trade and is allowed, because refusing it
- * would be an opinion rather than a safety property.
+ * would be an opinion rather than a safety property. What is refused is a book that crosses: the constructor walks
+ * the ask ladder and reverts with {CrossedBook} if the ask is below the bid at any inventory.
  *
  * @custom:slug grid-ladder
  * @custom:family Curves
  * @custom:prior-art Bancor's Carbon quotes independent, asymmetric bid and ask curves and is the direct ancestor of this idea, off v4 and as per-user strategies rather than a pool. Uniswap v4's own range orders express one side at a time. A single fungible v4 pool that quotes two independent inventory-stepped ladders, so providers share one book with a real spread, is the contribution here.
- * @custom:limitation Two ladders mean the pool is not a conservative curve: there is no single invariant a swap preserves, so the usual arbitrage-free reasoning about constant-function market makers does not apply, and a badly configured spread can be crossed for a loss. The bands are also fixed at deployment, so a pool whose asset leaves the configured range stops quoting on that side. It is a market maker's tool and it wants a market maker's attention.
+ * @custom:limitation Two ladders mean the pool is not a conservative curve: there is no single invariant a swap preserves, so the usual arbitrage-free reasoning about constant-function market makers does not apply, and a spread set too thin is a loss to whoever trades against it. The bands are also fixed at deployment, so a pool whose inventory leaves the configured range keeps quoting its floor (or base) price on that side until its reserves run out. It is a market maker's tool and it wants a market maker's attention.
  * @custom:chains base,arbitrum,unichain,robinhood,ethereum,optimism,polygon,bnb
  */
 contract GridLadderHook is ForgeCurveHook {
@@ -44,6 +45,9 @@ contract GridLadderHook is ForgeCurveHook {
 
     /// @notice The most bands one swap may cross, so a large swap is bounded rather than an unbounded loop.
     uint256 public constant MAX_STEPS = 256;
+
+    /// @notice The most ask bands the constructor will walk to prove the book is uncrossed. A finer ladder is refused.
+    uint256 public constant MAX_BOOK_CHECK = 4096;
 
     /// @notice One side of the book.
     struct Ladder {
@@ -69,6 +73,10 @@ contract GridLadderHook is ForgeCurveHook {
     /// @dev The ask must be at or above the bid at every inventory, or the pool pays people to round-trip it.
     error CrossedBook();
 
+    /// @dev The ask ladder has more than `MAX_BOOK_CHECK` bands between its base and its floor, so the constructor
+    /// cannot prove at deployment that it stays at or above the bid.
+    error LadderTooFine();
+
     /// @dev The swap would cross more than `MAX_STEPS` bands.
     error SwapTooLarge();
 
@@ -87,9 +95,7 @@ contract GridLadderHook is ForgeCurveHook {
     ) ForgeCurveHook(_poolManager, shareName, shareSymbol) {
         _validate(_bid);
         _validate(_ask);
-        // Checked at the top of the book and at the bottom. Both ladders fall monotonically, so if the ask is at or
-        // above the bid at each end it is at or above it throughout.
-        if (_ask.baseX96 < _bid.baseX96 || _ask.floorX96 < _bid.floorX96) revert CrossedBook();
+        _requireUncrossed(_bid, _ask);
 
         bid = _bid;
         ask = _ask;
@@ -98,6 +104,24 @@ contract GridLadderHook is ForgeCurveHook {
     function _validate(Ladder memory ladder) private pure {
         if (ladder.bandSize == 0 || ladder.baseX96 == 0 || ladder.floorX96 == 0) revert InvalidLadder();
         if (ladder.floorX96 > ladder.baseX96) revert InvalidLadder();
+    }
+
+    /**
+     * @dev Proves the ask is at or above the bid at every inventory, or reverts.
+     *
+     * Comparing the two ends is not enough: with different steps or band widths the ask can start above the bid,
+     * finish above it, and sit below it in between. Both ladders only ever fall, and between two of its own band
+     * edges the ask is constant while the bid keeps falling, so the gap between them is smallest at the left edge
+     * of an ask band. Past the band where the ask reaches its floor it is constant for good, so that band's edge is
+     * the last place to look. Checking each left edge from inventory zero to there covers every inventory.
+     */
+    function _requireUncrossed(Ladder memory _bid, Ladder memory _ask) private pure {
+        uint256 bands = _ask.stepX96 == 0 ? 0 : (_ask.baseX96 - _ask.floorX96 + _ask.stepX96 - 1) / _ask.stepX96;
+        if (bands > MAX_BOOK_CHECK) revert LadderTooFine();
+        for (uint256 k = 0; k <= bands; k++) {
+            uint256 inventory = k * _ask.bandSize;
+            if (_priceAt(_ask, inventory) < _priceAt(_bid, inventory)) revert CrossedBook();
+        }
     }
 
     /// @dev A ladder's price at a given inventory of currency0.
@@ -148,7 +172,9 @@ contract GridLadderHook is ForgeCurveHook {
      */
     function quote(bool zeroForOne, bool exactInput, uint256 specifiedAmount) public view returns (uint256) {
         (uint256 reserve0, uint256 reserve1) = reserves();
-        if (reserve0 == 0 || reserve1 == 0) revert NoLiquidity();
+        // One empty side stops only the trades that would take from it: a pool that has sold all its currency0 still
+        // bids for more, and the walks below refuse whatever the reserves cannot pay.
+        if (reserve0 == 0 && reserve1 == 0) revert NoLiquidity();
 
         // Selling currency0 fills against the bid; buying it fills against the ask.
         return zeroForOne
@@ -162,6 +188,7 @@ contract GridLadderHook is ForgeCurveHook {
         pure
         returns (uint256)
     {
+        if (!exactInput && specified > reserve1) revert InsufficientReserves();
         uint256 r0 = reserve0;
         uint256 remaining = specified;
         uint256 accumulated;

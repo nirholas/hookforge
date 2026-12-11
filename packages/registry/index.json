@@ -3,7 +3,7 @@
   "name": "HookForge",
   "description": "Production Uniswap v4 hooks with on-chain self-description.",
   "homepage": "https://hookforge.pages.dev",
-  "generated": "2026-12-10",
+  "generated": "2026-12-11",
   "count": 39,
   "hooks": [
     {
@@ -748,7 +748,7 @@
       "slug": "step-curve",
       "name": "StepCurve",
       "family": "Curves",
-      "summary": "A pool whose price moves in discrete steps instead of continuously, so there is no infinitesimal arbitrage to take and a quote holds still long enough to be worth quoting.",
+      "summary": "A pool that quotes on a ladder of fixed-price bands of currency0 inventory: the price steps down by a fixed amount per band instead of moving continuously, and each band fills at its own price with no slippage.",
       "tags": [
         "curve",
         "custom-curve",

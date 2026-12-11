@@ -8,6 +8,7 @@ import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
 import {BaseCustomAccounting} from "uniswap-hooks/base/BaseCustomAccounting.sol";
 
+import {sd} from "@prb/math/SD59x18.sol";
 import {LMSRHook} from "src/hooks/LMSRHook.sol";
 import {ForgeTest} from "./utils/ForgeTest.sol";
 
@@ -102,6 +103,93 @@ contract LMSRHookTest is ForgeTest {
         assertLt(large * 1e18, small * 30e18, "but less per unit, which is what slippage is");
     }
 
+    // --- the quote follows the curve ---------------------------------------
+
+    /**
+     * @dev A trade too small to move the price must clear at the price the curve publishes, on a pool that has been
+     * pushed away from parity. At parity the two exponentials in the closed form are equal and a swapped ratio cannot
+     * show, so this skews the pool first.
+     */
+    function test_aTinyTradeClearsAtTheSpotPriceOnASkewedPool() public {
+        swap(poolKey, true, -30e18, ZERO_BYTES);
+        uint256 spot = hook.spotPrice();
+        assertLt(spot, 1e18, "the pool now holds more currency0, so currency0 is cheaper");
+
+        uint256 tiny = 1e12;
+        uint256 outFor0 = hook.quoteGross(true, tiny);
+        assertApproxEqRel((outFor0 * 1e18) / tiny, spot, 0.001e18, "selling currency0 clears at the spot price");
+
+        uint256 outFor1 = hook.quoteGross(false, tiny);
+        assertApproxEqRel((outFor1 * 1e18) / tiny, (1e36) / spot, 0.001e18, "selling currency1 clears at the inverse");
+    }
+
+    function test_aQuoteKeepsTheInvariantOnASkewedPool() public {
+        swap(poolKey, true, -30e18, ZERO_BYTES);
+        (uint256 reserve0, uint256 reserve1) = hook.reserves();
+
+        uint256 amountIn = 10e18;
+        uint256 amountOut = hook.quoteGross(true, amountIn);
+
+        int256 before = _invariant(reserve0, reserve1);
+        int256 afterTrade = _invariant(reserve0 + amountIn, reserve1 - amountOut);
+        assertApproxEqRel(uint256(afterTrade), uint256(before), 1e11, "the gross quote moves along the curve");
+    }
+
+    /**
+     * @dev Pins what `maxLoss()` does and does not say. `b * ln(2)` is the most a pool that starts at parity can give up
+     * of one currency. A pool already holding more of a currency can give up more of that currency, because the bound
+     * on a trade is `b * ln(1 + exp((reserveOut - reserveIn) / b))`.
+     */
+    function test_theBoundIsForAPoolThatStartsAtParity() public {
+        swap(poolKey, true, -30e18, ZERO_BYTES);
+        (uint256 reserve0, uint256 reserve1) = hook.reserves();
+        assertGt(reserve0, reserve1, "the pool now holds more currency0");
+
+        uint256 mostCurrency0Out = hook.quoteGross(false, 5_000e18);
+        assertGt(mostCurrency0Out, hook.maxLoss(), "so it can give up more currency0 than the parity figure");
+        assertLt(mostCurrency0Out, reserve0, "but never all of it");
+    }
+
+    /// @dev The exact-output path inverts the same closed form, so on a skewed pool it must ask for what exact input returns.
+    function test_exactOutputAsksForTheInputThatExactInputWouldTake() public {
+        swap(poolKey, true, -30e18, ZERO_BYTES);
+        IERC20 token0 = IERC20(Currency.unwrap(currency0));
+        IERC20 token1 = IERC20(Currency.unwrap(currency1));
+
+        uint256 snap = vm.snapshotState();
+        uint256 paidIn = 5e18;
+        uint256 got0 = token1.balanceOf(address(this));
+        swap(poolKey, true, -int256(paidIn), ZERO_BYTES);
+        uint256 received = token1.balanceOf(address(this)) - got0;
+        assertTrue(vm.revertToState(snap));
+
+        uint256 spent0 = token0.balanceOf(address(this));
+        swap(poolKey, true, int256(received), ZERO_BYTES);
+        uint256 asked = spent0 - token0.balanceOf(address(this));
+
+        assertApproxEqRel(asked, paidIn, 1e12, "buying exactly what 5 currency0 buys costs 5 currency0, to rounding");
+    }
+
+    /**
+     * @dev Pins a property of this curve, not a defect. The price depends on the reserve difference, not their ratio,
+     * so a deposit that scales a skewed pool up proportionally still moves the spot price. Share accounting is
+     * constant-product style and ignores that.
+     */
+    function test_aProportionalDepositOnASkewedPoolMovesTheSpotPrice() public {
+        swap(poolKey, true, -30e18, ZERO_BYTES);
+        uint256 before = hook.spotPrice();
+
+        (uint256 reserve0, uint256 reserve1) = hook.reserves();
+        _addLiquidity(reserve0, reserve1);
+
+        assertLt(hook.spotPrice(), before, "doubling both reserves pushed the cheap currency cheaper");
+    }
+
+    /// @dev exp(-r0/b) + exp(-r1/b) in wad, which a quote must leave unchanged.
+    function _invariant(uint256 r0, uint256 r1) private pure returns (int256) {
+        return sd(-int256((r0 * 1e18) / B)).exp().unwrap() + sd(-int256((r1 * 1e18) / B)).exp().unwrap();
+    }
+
     // --- the bound ----------------------------------------------------------
 
     /// @dev The defining property: the curve gives up a finite amount however much is thrown at it.
@@ -171,12 +259,79 @@ contract LMSRHookTest is ForgeTest {
         assertGt(paid, 1e18, "an exact output costs more than parity, because of the fee and the curve");
     }
 
+    /// @dev Sells `amount` of one currency exactly, buys exactly `amount` of it back, and returns the trader's net
+    /// change in the other currency. The trader ends flat in the first, so a positive result is money taken from the
+    /// providers by rounding alone.
+    function _roundTrip(bool sellCurrency0, uint256 amount) private returns (int256) {
+        IERC20 other = IERC20(Currency.unwrap(sellCurrency0 ? currency1 : currency0));
+        uint256 snap = vm.snapshotState();
+        uint256 before = other.balanceOf(address(this));
+        swap(poolKey, sellCurrency0, -int256(amount), ZERO_BYTES);
+        swap(poolKey, !sellCurrency0, int256(amount), ZERO_BYTES);
+        int256 net = int256(other.balanceOf(address(this))) - int256(before);
+        assertTrue(vm.revertToState(snap));
+        return net;
+    }
+
+    function test_aDustRoundTripNeverPaysTheTrader() public {
+        // The fixed-point maths resolves a quote to b / 1e18 wei, so a one-wei round-up on the exact-output side was
+        // not enough: selling 200 wei and buying it back returned 99 wei more than it cost.
+        assertLe(_roundTrip(false, 200), 0, "selling currency1 and buying it back paid the trader");
+        assertLe(_roundTrip(true, 200), 0, "selling currency0 and buying it back paid the trader");
+    }
+
+    function test_aRoundTripToTheEdgeOfTheRangeNeverPaysTheTrader() public {
+        // Near the edge of the range the exact-output side priced through exp of a large negative number, which the
+        // fixed-point library holds to a few units of 1e-18, so its relative error was 14%. Dumping 1950 currency1
+        // and buying exactly that back then cost about 1.19 currency0 less than the dump had paid, after both fees.
+        assertLe(_roundTrip(false, 1_950e18), 0, "a round trip of currency1 to the edge paid the trader");
+        assertLe(_roundTrip(true, 1_950e18), 0, "a round trip of currency0 to the edge paid the trader");
+    }
+
+    /// @dev The same property across sizes from dust to past the edge of the range, from a pool skewed either way
+    /// anywhere up to the edge.
+    function testFuzz_aRoundTripNeverPaysTheTrader(uint256 skew, bool skewWith0, uint256 amount, bool sellCurrency0)
+        public
+    {
+        skew = bound(skew, 0, 2_500e18);
+        if (skew > 0) {
+            try this.swapExternal(skewWith0, -int256(skew)) {} catch {}
+        }
+        amount = bound(amount, 1, 2_500e18);
+        try this.roundTripExternal(sellCurrency0, amount) returns (int256 net) {
+            assertLe(net, 0, "a round trip paid the trader");
+        } catch {}
+    }
+
+    /// @dev Exposed so the fuzz test can skip a size the curve refuses, rather than fail on it.
+    function roundTripExternal(bool sellCurrency0, uint256 amount) external returns (int256) {
+        return _roundTrip(sellCurrency0, amount);
+    }
+
     // --- liquidity ----------------------------------------------------------
 
     function test_liquidityIsFungibleAndProportional() public {
         uint256 before = hook.balanceOf(address(this));
         _addLiquidity(50e18, 50e18);
         assertGt(hook.balanceOf(address(this)), before, "a second deposit earns more shares");
+    }
+
+    function test_aDepositPaysAtLeastItsProRataSliceOfEachReserve() public {
+        // Shares are minted against the deposit, so the tokens charged for them must round up. On a skewed pool,
+        // rounding down let a deposit of 2 and 2 wei mint a share while paying less than its slice of either reserve
+        // (0 of currency1), diluting every existing provider.
+        swap(poolKey, true, -10e18, ZERO_BYTES);
+        (uint256 reserve0, uint256 reserve1) = hook.reserves();
+        uint256 supply = hook.totalSupply();
+        uint256 sharesBefore = hook.balanceOf(address(this));
+
+        _addLiquidity(2, 2);
+
+        uint256 minted = hook.balanceOf(address(this)) - sharesBefore;
+        (uint256 after0, uint256 after1) = hook.reserves();
+        assertEq(minted, 1, "the deposit is worth one share");
+        assertGe((after0 - reserve0) * supply, minted * reserve0, "paid less than its slice of currency0");
+        assertGe((after1 - reserve1) * supply, minted * reserve1, "paid less than its slice of currency1");
     }
 
     // --- invariants ---------------------------------------------------------

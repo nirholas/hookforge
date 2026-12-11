@@ -7,6 +7,9 @@ import {PoolKey} from "@uniswap/v4-core/src/types/PoolKey.sol";
 import {Currency} from "@uniswap/v4-core/src/types/Currency.sol";
 import {BalanceDelta} from "@uniswap/v4-core/src/types/BalanceDelta.sol";
 import {IERC20} from "@openzeppelin/contracts/token/ERC20/IERC20.sol";
+import {ModifyLiquidityParams} from "@uniswap/v4-core/src/types/PoolOperation.sol";
+import {CustomRevert} from "@uniswap/v4-core/src/libraries/CustomRevert.sol";
+import {UD60x18, ud} from "@prb/math/UD60x18.sol";
 import {BaseCustomAccounting} from "uniswap-hooks/base/BaseCustomAccounting.sol";
 
 import {PowerPerpHook} from "src/hooks/PowerPerpHook.sol";
@@ -200,5 +203,145 @@ contract PowerPerpHookTest is ForgeTest {
         uint256 small = bound(a, 1e15, 5e18);
         uint256 large = bound(b, small, 20e18);
         assertGe(balanced.quote(true, true, large), balanced.quote(true, true, small), "more in, no less out");
+    }
+
+    /// @dev The provider's value, in currency1, is the reserves marked at the pool's own spot price.
+    function _valueInCurrency1(PowerPerpHook hook) private view returns (uint256) {
+        (uint256 reserve0, uint256 reserve1) = hook.reserves();
+        return (reserve0 * hook.spotPrice()) / 1e18 + reserve1;
+    }
+
+    function test_theWeightIsTheProvidersExposureToCurrency0() public {
+        // A provider's value, measured in currency1, moves with price^w. Selling currency1 into the pool pushes the
+        // price of currency0 up; the 80% pool must follow that move by a power of 0.8, the 50% pool by 0.5.
+        uint256 balancedValueBefore = _valueInCurrency1(balanced);
+        uint256 heavyValueBefore = _valueInCurrency1(heavy);
+        uint256 balancedPriceBefore = balanced.spotPrice();
+        uint256 heavyPriceBefore = heavy.spotPrice();
+
+        swap(balancedKey, false, -20e18, ZERO_BYTES);
+        swap(heavyKey, false, -20e18, ZERO_BYTES);
+
+        uint256 balancedMove = (balanced.spotPrice() * 1e18) / balancedPriceBefore;
+        uint256 heavyMove = (heavy.spotPrice() * 1e18) / heavyPriceBefore;
+        assertGt(balancedMove, 1.2e18, "the trade must move the price enough to measure");
+        assertGt(heavyMove, 1.2e18, "the trade must move the price enough to measure");
+
+        uint256 balancedExpected = ud(balancedMove).pow(ud(0.5e18)).unwrap();
+        uint256 heavyExpected = ud(heavyMove).pow(ud(0.8e18)).unwrap();
+        // The 0.3% fee stays in the reserves, so the measured value sits a few hundredths of a percent above the
+        // fee-free curve.
+        assertApproxEqRel((_valueInCurrency1(balanced) * 1e18) / balancedValueBefore, balancedExpected, 0.003e18);
+        assertApproxEqRel((_valueInCurrency1(heavy) * 1e18) / heavyValueBefore, heavyExpected, 0.003e18);
+    }
+
+    function test_oneHookServesOnePool() public {
+        PoolKey memory second = PoolKey(currency0, currency1, 0, 180, IHooks(address(balanced)));
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(balanced),
+                IHooks.beforeInitialize.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.AlreadyInitialized.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        manager.initialize(second, SQRT_PRICE_1_1);
+    }
+
+    function test_liquidityCannotBeAddedThroughThePoolManager() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                CustomRevert.WrappedError.selector,
+                address(balanced),
+                IHooks.beforeAddLiquidity.selector,
+                abi.encodeWithSelector(BaseCustomAccounting.LiquidityOnlyViaHook.selector),
+                abi.encodeWithSelector(Hooks.HookCallFailed.selector)
+            )
+        );
+        modifyLiquidityRouter.modifyLiquidity(
+            balancedKey, ModifyLiquidityParams(-60, 60, 1e18, bytes32(0)), ZERO_BYTES
+        );
+    }
+
+    function test_sharesGoToTheCallerOfAddLiquidity() public view {
+        assertGt(balanced.balanceOf(address(this)), 0, "the depositor holds the shares");
+        assertEq(balanced.balanceOf(address(balanced)), 1_000, "1000 shares are locked in the hook for good");
+    }
+
+    function test_theKeysOwnFeeFieldIsNeverCharged() public {
+        PowerPerpHook priced = PowerPerpHook(
+            deployHookToNamespace(
+                "src/hooks/PowerPerpHook.sol:PowerPerpHook",
+                FLAGS,
+                abi.encode(address(manager), 5_000, FEE_BPS, "Priced LP", "PRC-LP"),
+                0x7777
+            )
+        );
+        PoolKey memory pricedKey = PoolKey(currency0, currency1, 3_000, 60, IHooks(address(priced)));
+        manager.initialize(pricedKey, SQRT_PRICE_1_1);
+        IERC20(Currency.unwrap(currency0)).approve(address(priced), type(uint256).max);
+        IERC20(Currency.unwrap(currency1)).approve(address(priced), type(uint256).max);
+        priced.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: 100e18,
+                amount1Desired: 100e18,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp + 1,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+
+        uint256 quoted = priced.quote(true, true, 1e18);
+        BalanceDelta delta = swap(pricedKey, true, -1e18, ZERO_BYTES);
+        assertEq(uint256(uint128(delta.amount1())), quoted, "a 0.30% key fee changes nothing: only swapFeeBps applies");
+    }
+
+    function testFuzz_anExecutedRoundTripOnAHeavyPoolNeverPaysTheTrader(uint96 size, bool zeroForOne) public {
+        // Sell an amount into the 80/20 pool, then buy exactly that amount back: the trader must end with no more of
+        // either currency, however small the trade. Dust is where the power function's own error can pay.
+        uint256 amount = bound(size, 1, 20e18);
+        IERC20 tin = IERC20(Currency.unwrap(zeroForOne ? currency0 : currency1));
+        IERC20 tout = IERC20(Currency.unwrap(zeroForOne ? currency1 : currency0));
+        uint256 startIn = tin.balanceOf(address(this));
+        uint256 startOut = tout.balanceOf(address(this));
+        swap(heavyKey, zeroForOne, -int256(amount), ZERO_BYTES);
+        swap(heavyKey, !zeroForOne, int256(amount), ZERO_BYTES);
+        assertEq(tin.balanceOf(address(this)), startIn, "the input currency came back exactly");
+        assertLe(tout.balanceOf(address(this)), startOut, "the round trip paid the trader");
+    }
+
+    function test_aLaterDepositPaysAtLeastItsProRataShareOfBothReserves() public {
+        // Rounding a deposit down hands the depositor a fraction of a unit per side from everyone already in. Tiny
+        // per deposit, but the direction is wrong, so the amounts taken are rounded up instead.
+        swap(heavyKey, true, -3e18, ZERO_BYTES);
+        (uint256 r0, uint256 r1) = heavy.reserves();
+        uint256 supply = heavy.totalSupply();
+        uint256 before0 = IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 before1 = IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        uint256 sharesBefore = heavy.balanceOf(address(this));
+
+        heavy.addLiquidity(
+            BaseCustomAccounting.AddLiquidityParams({
+                amount0Desired: 1e12,
+                amount1Desired: 1e12,
+                amount0Min: 0,
+                amount1Min: 0,
+                deadline: block.timestamp + 1,
+                tickLower: 0,
+                tickUpper: 0,
+                userInputSalt: bytes32(0)
+            })
+        );
+
+        uint256 minted = heavy.balanceOf(address(this)) - sharesBefore;
+        uint256 paid0 = before0 - IERC20(Currency.unwrap(currency0)).balanceOf(address(this));
+        uint256 paid1 = before1 - IERC20(Currency.unwrap(currency1)).balanceOf(address(this));
+        assertGt(minted, 0, "the deposit minted shares");
+        assertGe(paid0 * supply, minted * r0, "paid less currency0 than the shares are worth");
+        assertGe(paid1 * supply, minted * r1, "paid less currency1 than the shares are worth");
     }
 }

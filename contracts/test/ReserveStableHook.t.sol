@@ -237,6 +237,61 @@ contract ReserveStableHookTest is ForgeTest {
         assertLt(token0.balanceOf(address(this)), before0, "a round trip must not profit");
     }
 
+    // --- liquidity ----------------------------------------------------------
+
+    /// @dev What a deposit paid of each currency and the shares it was minted.
+    function _depositAndMeasure(uint256 amount0, uint256 amount1)
+        private
+        returns (uint256 paid0, uint256 paid1, uint256 minted)
+    {
+        IERC20 token0 = IERC20(Currency.unwrap(currency0));
+        IERC20 token1 = IERC20(Currency.unwrap(currency1));
+        uint256 before0 = token0.balanceOf(address(this));
+        uint256 before1 = token1.balanceOf(address(this));
+        uint256 sharesBefore = hook.balanceOf(address(this));
+
+        _addLiquidity(hook, amount0, amount1);
+
+        paid0 = before0 - token0.balanceOf(address(this));
+        paid1 = before1 - token1.balanceOf(address(this));
+        minted = hook.balanceOf(address(this)) - sharesBefore;
+    }
+
+    function test_aDustDepositPaysForTheShareItMints() public {
+        // After a swap the reserves are no longer a whole multiple of the supply. Rounding the amounts taken down let
+        // a deposit of 2 and 1 wei mint a share while paying 0 of currency1, diluting every provider already in.
+        swap(poolKey, true, -3e18, ZERO_BYTES);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalSupply();
+
+        (uint256 paid0, uint256 paid1, uint256 minted) = _depositAndMeasure(2, 1);
+
+        assertEq(minted, 1, "the deposit is worth one share");
+        assertGe(paid0 * supply, minted * r0, "paid less currency0 than the share is worth");
+        assertGe(paid1 * supply, minted * r1, "paid less currency1 than the share is worth");
+    }
+
+    function testFuzz_aLaterDepositPaysAtLeastItsProRataShareOfBothReserves(
+        uint256 drain,
+        uint256 size,
+        bool zeroForOne
+    ) public {
+        // Rounding a deposit down hands the depositor a fraction of a unit per side from everyone already in. Tiny
+        // per deposit, but the direction is wrong, so the amounts taken round up and never exceed what was offered.
+        drain = bound(drain, 1, 60e18);
+        swap(poolKey, zeroForOne, -int256(drain), ZERO_BYTES);
+        (uint256 r0, uint256 r1) = hook.reserves();
+        uint256 supply = hook.totalSupply();
+
+        uint256 amount = bound(size, 2, 50e18);
+        (uint256 paid0, uint256 paid1, uint256 minted) = _depositAndMeasure(amount, amount);
+
+        assertGt(minted, 0, "the deposit minted shares");
+        assertLe(paid0, amount, "took more currency0 than was offered");
+        assertLe(paid1, amount, "took more currency1 than was offered");
+        assertGe(paid0 * supply, minted * r0, "paid less currency0 than the shares are worth");
+        assertGe(paid1 * supply, minted * r1, "paid less currency1 than the shares are worth");
+    }
 
     // --- the floor ----------------------------------------------------------
 
