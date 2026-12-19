@@ -17,6 +17,6 @@
   "devDependencies": {
     "@resvg/resvg-js": "^2.6.2",
     "three": "^0.187.0",
-    "vite": "^8.4.2"
+    "vite": "^8.4.4"
   }
 }
