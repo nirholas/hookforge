@@ -40,10 +40,10 @@
     "@hookforge/registry": "1.0.0"
   },
   "peerDependencies": {
-    "viem": "^2.58.13"
+    "viem": "^2.58.15"
   },
   "devDependencies": {
-    "typescript": "^7.0.2",
-    "viem": "^2.58.13"
+    "typescript": "^7.1.2",
+    "viem": "^2.58.15"
   }
 }

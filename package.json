@@ -25,7 +25,7 @@
   },
   "devDependencies": {
     "esbuild": "^0.28.2",
-    "viem": "^2.58.13"
+    "viem": "^2.58.15"
   },
   "overrides": {
     "zod@<4.6.6": "^4.6.6",
